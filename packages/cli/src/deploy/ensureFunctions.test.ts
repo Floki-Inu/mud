@@ -1,13 +1,14 @@
-import { padHex, toFunctionSelector, zeroAddress } from "viem";
-import { describe, expect, it } from "vitest";
+import { padHex, toFunctionSelector, toHex, zeroAddress } from "viem";
+import { describe, expect, it, vi } from "vitest";
 import { resourceToHex } from "@latticexyz/common";
 import worldConfig from "@latticexyz/world/mud.config";
-import type { WorldFunction } from "./common";
+import type { CommonDeployOptions, WorldFunction } from "./common";
 import {
   assertFunctionSelectorsWriteAccess,
   assertTargetSystemActive,
   getFunctionReconciliationAction,
   getFunctionSystemIdWrite,
+  getLatestWorldDeploy,
 } from "./ensureFunctions";
 
 const sourceSystemId = `0x${"11".repeat(32)}` as const;
@@ -25,6 +26,29 @@ function worldFunction(namespace: string): WorldFunction {
 }
 
 describe("FunctionSelectors System ID reconciliation", () => {
+  it("bypasses viem's block-number cache for immediately consecutive latest reads", async () => {
+    const request = vi.fn().mockResolvedValueOnce(toHex(100n)).mockResolvedValueOnce(toHex(101n));
+    const client = {
+      uid: "ensure-functions-latest-block-test",
+      cacheTime: 10_000,
+      request,
+    } as unknown as CommonDeployOptions["client"];
+    const worldDeploy: CommonDeployOptions["worldDeploy"] = {
+      address: zeroAddress,
+      worldVersion: "2.0.2",
+      storeVersion: "2.0.2",
+      deployBlock: 1n,
+      stateBlock: 99n,
+    };
+
+    const first = await getLatestWorldDeploy({ client, worldDeploy });
+    const second = await getLatestWorldDeploy({ client, worldDeploy });
+
+    expect(first.stateBlock).toBe(100n);
+    expect(second.stateBlock).toBe(101n);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("encodes a write to field zero and the exact world-selector key", () => {
     const func = worldFunction("valhalla");
 

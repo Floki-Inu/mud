@@ -103,11 +103,11 @@ export function getFunctionReconciliationAction({
   return "write";
 }
 
-async function getLatestWorldDeploy({
+export async function getLatestWorldDeploy({
   client,
   worldDeploy,
 }: Pick<CommonDeployOptions, "client" | "worldDeploy">): Promise<CommonDeployOptions["worldDeploy"]> {
-  return { ...worldDeploy, stateBlock: await getBlockNumber(client) };
+  return { ...worldDeploy, stateBlock: await getBlockNumber(client, { cacheTime: 0 }) };
 }
 
 async function assertReconciliationTargetsActive({
