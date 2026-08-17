@@ -1,4 +1,4 @@
-import { Client, Transport, Chain, Account, Hex, BaseError } from "viem";
+import { Client, Transport, Chain, Account, Hex, BaseError, Address, encodeFunctionData } from "viem";
 import { resourceToHex, writeContract } from "@latticexyz/common";
 import { Module, WorldDeploy, worldAbi } from "./common";
 import { debug } from "./debug";
@@ -7,7 +7,70 @@ import pRetry from "p-retry";
 import { LibraryMap } from "./getLibraryMap";
 import { ensureContractsDeployed } from "@latticexyz/common/internal";
 import { encodeSystemCalls } from "@latticexyz/world/internal";
-import { systemsConfig as worldSystemsConfig } from "@latticexyz/world/mud.config";
+import { batchCallSystemId, registrationSystemId } from "./ensureFunctionMigrations";
+
+export function encodeModuleInstallationCall({
+  moduleAddress,
+  installData,
+  installStrategy,
+}: {
+  readonly moduleAddress: Address;
+  readonly installData: Hex;
+  readonly installStrategy: Module["installStrategy"];
+}):
+  | { readonly functionName: "installRootModule"; readonly args: readonly [Address, Hex] }
+  | { readonly functionName: "call"; readonly args: readonly [Hex, Hex] } {
+  if (installStrategy === "root") {
+    // installRootModule is implemented by the immutable World kernel itself.
+    return { functionName: "installRootModule", args: [moduleAddress, installData] };
+  }
+
+  if (installStrategy === "delegation") {
+    const [calls] = encodeSystemCalls([
+      {
+        abi: registrationSystemAbi,
+        systemId: registrationSystemId,
+        functionName: "registerDelegation",
+        args: [moduleAddress, unlimitedDelegationControlId, "0x"],
+      },
+      {
+        abi: registrationSystemAbi,
+        systemId: registrationSystemId,
+        functionName: "installModule",
+        args: [moduleAddress, installData],
+      },
+      {
+        abi: registrationSystemAbi,
+        systemId: registrationSystemId,
+        functionName: "unregisterDelegation",
+        args: [moduleAddress],
+      },
+    ]);
+    return {
+      functionName: "call",
+      args: [
+        batchCallSystemId,
+        encodeFunctionData({
+          abi: worldAbi,
+          functionName: "batchCall",
+          args: [calls],
+        }),
+      ],
+    };
+  }
+
+  return {
+    functionName: "call",
+    args: [
+      registrationSystemId,
+      encodeFunctionData({
+        abi: registrationSystemAbi,
+        functionName: "installModule",
+        args: [moduleAddress, installData],
+      }),
+    ],
+  };
+}
 
 export async function ensureModules({
   client,
@@ -42,48 +105,11 @@ export async function ensureModules({
           async () => {
             try {
               const moduleAddress = mod.prepareDeploy(deployerAddress, libraryMap).address;
-
-              // TODO: fix strong types for world ABI etc
-              // TODO: add return types to get better type safety
-              const params = (() => {
-                if (mod.installStrategy === "root") {
-                  return {
-                    functionName: "installRootModule",
-                    args: [moduleAddress, mod.installData],
-                  } as const;
-                }
-
-                if (mod.installStrategy === "delegation") {
-                  return {
-                    functionName: "batchCall",
-                    args: encodeSystemCalls([
-                      {
-                        abi: registrationSystemAbi,
-                        systemId: registrationSystemId,
-                        functionName: "registerDelegation",
-                        args: [moduleAddress, unlimitedDelegationControlId, "0x"],
-                      },
-                      {
-                        abi: registrationSystemAbi,
-                        systemId: registrationSystemId,
-                        functionName: "installModule",
-                        args: [moduleAddress, mod.installData],
-                      },
-                      {
-                        abi: registrationSystemAbi,
-                        systemId: registrationSystemId,
-                        functionName: "unregisterDelegation",
-                        args: [moduleAddress],
-                      },
-                    ]),
-                  } as const;
-                }
-
-                return {
-                  functionName: "installModule",
-                  args: [moduleAddress, mod.installData],
-                } as const;
-              })();
+              const params = encodeModuleInstallationCall({
+                moduleAddress,
+                installData: mod.installData,
+                installStrategy: mod.installStrategy,
+              });
 
               return await writeContract(client, {
                 chain: client.chain ?? null,
@@ -118,11 +144,9 @@ export async function ensureModules({
 // TODO: export from world
 const unlimitedDelegationControlId = resourceToHex({ type: "system", namespace: "", name: "unlimited" });
 
-const registrationSystemId = worldSystemsConfig.systems.RegistrationSystem.systemId;
-
 // world/src/modules/init/RegistrationSystem.sol
 // TODO: import from world once we fix strongly typed JSON imports
-const registrationSystemAbi = [
+export const registrationSystemAbi = [
   {
     type: "function",
     name: "installModule",

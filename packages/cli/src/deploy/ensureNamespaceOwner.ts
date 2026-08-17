@@ -1,10 +1,22 @@
-import { Hex, getAddress } from "viem";
+import { encodeFunctionData, type Hex, getAddress } from "viem";
 import { CommonDeployOptions, worldAbi } from "./common";
 import { hexToResource, resourceToHex, writeContract } from "@latticexyz/common";
 import { getResourceIds } from "./getResourceIds";
 import { getTableValue } from "./getTableValue";
 import { debug } from "./debug";
 import worldConfig from "@latticexyz/world/mud.config";
+import { nativeRegistrationSystemAbi, registrationSystemId, type DirectSystemCall } from "./ensureFunctionMigrations";
+
+export function encodeNamespaceRegistrationCall(namespaceId: Hex): DirectSystemCall {
+  return {
+    systemId: registrationSystemId,
+    callData: encodeFunctionData({
+      abi: nativeRegistrationSystemAbi,
+      functionName: "registerNamespace",
+      args: [namespaceId],
+    }),
+  };
+}
 
 export async function ensureNamespaceOwner({
   client,
@@ -57,15 +69,16 @@ export async function ensureNamespaceOwner({
     debug("registering namespaces:", Array.from(missingNamespaces).join(", "));
   }
   const registrationTxs = Promise.all(
-    missingNamespaces.map((namespace) =>
-      writeContract(client, {
+    missingNamespaces.map((namespace) => {
+      const call = encodeNamespaceRegistrationCall(resourceToHex({ namespace, type: "namespace", name: "" }));
+      return writeContract(client, {
         chain: client.chain ?? null,
         address: worldDeploy.address,
         abi: worldAbi,
-        functionName: "registerNamespace",
-        args: [resourceToHex({ namespace, type: "namespace", name: "" })],
-      }),
-    ),
+        functionName: "call",
+        args: [call.systemId, call.callData],
+      });
+    }),
   );
 
   return registrationTxs;

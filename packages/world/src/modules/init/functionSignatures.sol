@@ -39,7 +39,7 @@ function getFunctionSignaturesBatchCall() pure returns (string[2] memory) {
 /**
  * @dev Function signatures for registration system
  */
-function getFunctionSignaturesRegistration() pure returns (string[14] memory) {
+function getFunctionSignaturesRegistration() pure returns (string[18] memory) {
   return [
     // --- ModuleInstallationSystem ---
     "installModule(address,bytes)",
@@ -52,8 +52,12 @@ function getFunctionSignaturesRegistration() pure returns (string[14] memory) {
     "registerSystemHook(bytes32,address,uint8)",
     "unregisterSystemHook(bytes32,address)",
     "registerSystem(bytes32,address,bool)",
+    "replaceSystem(bytes32,address,bool,address,bool)",
+    "retireSystem(bytes32,address,bool)",
     "registerFunctionSelector(bytes32,string)",
     "registerRootFunctionSelector(bytes32,string,string)",
+    "replaceFunctionRoute(bytes4,bytes32,bytes4,bytes32,string)",
+    "unregisterFunctionSelector(bytes4,bytes32,bytes4)",
     "registerDelegation(address,bytes32,bytes)",
     "unregisterDelegation(address)",
     "registerNamespaceDelegation(bytes32,bytes32,bytes)",

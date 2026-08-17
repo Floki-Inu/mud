@@ -7,6 +7,81 @@ The [`System`s](./systems) can be upgraded without changing the underlying `Worl
 However, you can also upgrade the `World` contract itself if the `World` was deployed [behind a proxy](/config#upgradeableWorldImplementation).
 This allows you to upgrade to a future version of MUD, but adds some gas overhead for all calls (due to one more level of indirection).
 
+## Migrating System IDs and World selectors
+
+A System resource ID is part of the deployed World's ABI. Changing a System's configured name does not, by itself, update function routes that were registered under the previous ID. Declare the exact old and new routes when a rename is intentional:
+
+```typescript filename="mud.config.ts" copy showLineNumbers
+import { resourceToHex } from "@latticexyz/common";
+import { defineWorld } from "@latticexyz/world";
+import { toFunctionSelector } from "viem";
+
+const oldSystemId = resourceToHex({ type: "system", namespace: "app", name: "OldCounter" });
+const counterSystemId = resourceToHex({ type: "system", namespace: "app", name: "counter" });
+const legacyRegistrationSystem = "0x1234567890123456789012345678901234567890";
+
+export default defineWorld({
+  namespace: "app",
+  systems: {
+    CounterSystem: { name: "counter", openAccess: true },
+  },
+  deploy: {
+    // Required only for the first CAS-backed deploy of a legacy World whose
+    // Registration System does not expose the native lifecycle API.
+    registrationSystemMigration: {
+      expectedSystem: legacyRegistrationSystem,
+    },
+    functionRouteMigrations: [
+      {
+        worldSelector: toFunctionSelector("app__increment()"),
+        fromSystemId: oldSystemId,
+        fromSystemFunctionSelector: toFunctionSelector("increment()"),
+        toSystemId: counterSystemId,
+        toSystemFunctionSelector: toFunctionSelector("increment()"),
+      },
+    ],
+    systemRetirements: [{ systemId: oldSystemId }],
+  },
+});
+```
+
+The deployer reads the complete live selector table before writing. An exact source route is replaced, an exact destination route is an idempotent no-op, and unknown state aborts. Before retiring a System, every remaining selector that references it must have an explicit route replacement or removal. A same-bytecode rename is ordered atomically as retire the old ID, compare-and-swap the new ID from an unused state to the same implementation, then replace selector routes.
+
+When at least one declared retirement is still active, preflight enumerates the World's full selector history from authoritative RPC logs at a pinned block instead of trusting an indexer snapshot. This can make the first retirement deploy slower on Worlds with long histories. Once every declared retirement is absent or tombstoned, later idempotent deploys may use the configured indexer again.
+
+Selector route replacements and removals require the root namespace owner. System retirement requires the owner of that System's namespace. When an older World does not yet expose the native lifecycle methods, any pending System registration/upgrade or selector lifecycle change first requires replacing its core Registration System. That replacement requires an explicit `registrationSystemMigration.expectedSystem` guard matching the exact live implementation. Inspect the live `Systems` record before adding this one-time consent. A custom Registration System that already exposes the complete native lifecycle API is preserved. Once the native core is installed, later deployments ignore the guard and do not need this bootstrap authority.
+
+<Callout type="warning">
+  One atomic lifecycle batch requires its submitting account to own the root namespace and every affected source and
+  target namespace. If those authorities are split, coordinate or transfer ownership first, or execute the deployment
+  through governance that holds all required permissions. The deployer will not weaken or bypass namespace
+  authorization.
+</Callout>
+
+<Callout type="warning">
+  A legacy core only exposes `registerSystem`, so the first bootstrap cannot atomically compare-and-swap the
+  Registration System implementation. The deployer verifies `expectedSystem` during preflight, authoritatively re-reads
+  it at the latest block immediately before submission, batches the replacement and selector changes atomically, and
+  verifies the result afterward. Another transaction could still replace the core between that final read and inclusion.
+  Run this one-time bootstrap with an exclusive deploy key or controlled change window. Native `replaceSystem` and
+  `retireSystem` compare-and-swap the full pinned System tuple (implementation and public access) for all later
+  lifecycle writes; a future one-shot bootstrap module could remove this residual race.
+</Callout>
+
+<Callout type="warning">
+  The bootstrap also requires the four native lifecycle function selectors to be unused or already routed exactly to
+  the Registration System. It fails closed instead of overwriting an unrelated route. A legacy World with one of these
+  selector collisions needs a reviewed manual migration; a future selector-independent bootstrap module should make
+  that recovery path native.
+</Callout>
+
+<Callout type="warning">
+  Retirement is permanent. The old resource ID remains as a tombstone and cannot be reused. The four core init Systems
+  (AccessManagement, BalanceTransfer, BatchCall, and Registration) are protected and cannot be retired; replace their
+  implementations at the stable IDs instead. Treat System IDs as stable identifiers and check migration manifests into
+  source control whenever a rename or function removal is intentional.
+</Callout>
+
 ## Making an upgradeable `World`
 
 To make a `World` upgradeable, edit the [`mud.config.ts`](/config) file and set `deploy.upgradeableWorldImplementation` to `true`.

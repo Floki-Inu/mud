@@ -1,0 +1,81 @@
+name: Fork package release
+
+on:
+  push:
+    tags:
+      - "v*-floki.*"
+
+concurrency:
+  group: fork-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_OPTIONS: "--max-old-space-size=4096"
+
+jobs:
+  release:
+    name: Build and release World + CLI
+    if: github.repository == 'Floki-Inu/mud'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout tagged source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Setup
+        uses: ./.github/actions/setup
+
+      - name: Derive package version from tag
+        id: release
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [[ "v${version}" != "${GITHUB_REF_NAME}" ]]; then
+            echo "Release tag must begin with v." >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Test release packager
+        run: pnpm release:test-fork
+
+      - name: Build World, CLI, and their workspace dependencies
+        shell: bash
+        run: pnpm exec turbo run build --filter=@latticexyz/cli... --force
+
+      - name: Test forked World and CLI packages
+        shell: bash
+        run: |
+          pnpm --filter @latticexyz/world test
+          pnpm --filter @latticexyz/cli test
+
+      - name: Package and validate release assets
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: >-
+          pnpm release:pack-fork --
+          --version "${RELEASE_VERSION}"
+          --tag "${GITHUB_REF_NAME}"
+          --output release-assets
+          --repository "${GITHUB_REPOSITORY}"
+
+      - name: Create GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            "release-assets/latticexyz-world-${RELEASE_VERSION}.tgz" \
+            "release-assets/latticexyz-cli-${RELEASE_VERSION}.tgz" \
+            "release-assets/SHA256SUMS" \
+            --verify-tag \
+            --prerelease \
+            --generate-notes \
+            --title "MUD ${RELEASE_VERSION}"

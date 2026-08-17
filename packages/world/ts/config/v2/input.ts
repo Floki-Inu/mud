@@ -1,6 +1,7 @@
 import { StoreInput, NamespaceInput as StoreNamespaceInput } from "@latticexyz/store/internal";
 import { DynamicResolution, ValueWithType } from "./dynamicResolution";
 import { Codegen, SystemDeploy } from "./output";
+import type { Address, Hex } from "viem";
 
 export type SystemDeployInput = Partial<SystemDeploy>;
 
@@ -83,6 +84,37 @@ export type ModuleInput = ModuleInputArtifactPath & {
   readonly args?: readonly (ValueWithType | DynamicResolution)[];
 };
 
+/**
+ * An explicit, compare-and-swap migration for an existing World function selector.
+ * The migration is only valid when the complete current route matches the declared
+ * source tuple, or when it already matches the destination tuple.
+ */
+export type FunctionRouteMigrationInput = {
+  readonly worldSelector: Hex;
+  readonly fromSystemId: Hex;
+  readonly fromSystemFunctionSelector: Hex;
+  readonly toSystemId: Hex;
+  readonly toSystemFunctionSelector: Hex;
+};
+
+/** An explicit, compare-and-swap removal of an obsolete World function selector. */
+export type FunctionSelectorRemovalInput = {
+  readonly worldSelector: Hex;
+  readonly expectedSystemId: Hex;
+  readonly expectedSystemFunctionSelector: Hex;
+};
+
+/** An explicit declaration that a legacy System should become permanently inactive. */
+export type SystemRetirementInput = {
+  readonly systemId: Hex;
+};
+
+/** Explicit consent to replace a legacy/custom core RegistrationSystem during bootstrap. */
+export type RegistrationSystemMigrationInput = {
+  /** The exact live RegistrationSystem implementation that may be replaced. */
+  readonly expectedSystem: Address;
+};
+
 export type DeployInput = {
   /**
    * Script to execute after the deployment is complete (Default "PostDeploy").
@@ -95,6 +127,14 @@ export type DeployInput = {
   readonly worldsFile?: string;
   /** Deploy the World as an upgradeable proxy */
   readonly upgradeableWorldImplementation?: boolean;
+  /** Explicit selector routes to replace during an existing World deployment. */
+  readonly functionRouteMigrations?: readonly FunctionRouteMigrationInput[];
+  /** Explicit selector routes to remove during an existing World deployment. */
+  readonly functionSelectorRemovals?: readonly FunctionSelectorRemovalInput[];
+  /** Legacy Systems to retire after their selector routes have been migrated or removed. */
+  readonly systemRetirements?: readonly SystemRetirementInput[];
+  /** Guarded opt-in for bootstrapping native lifecycle APIs onto a legacy World. */
+  readonly registrationSystemMigration?: RegistrationSystemMigrationInput;
   /**
    * Deploy the World using a custom implementation. This world must implement the same interface as `World.sol` so that it can initialize core modules, etc.
    * If you want to extend the world with new functions or override existing registered functions, we recommend using [root systems](https://mud.dev/world/systems#root-systems).

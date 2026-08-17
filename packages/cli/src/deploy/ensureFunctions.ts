@@ -1,69 +1,78 @@
-import { Hex } from "viem";
+import { encodeFunctionData, type Hex } from "viem";
 import { hexToResource, writeContract } from "@latticexyz/common";
-import { getFunctions } from "@latticexyz/store-sync/world";
 import { CommonDeployOptions, WorldFunction, worldAbi } from "./common";
 import { debug } from "./debug";
 import pRetry from "p-retry";
+import { assertFunctionPlanApplied, FunctionRegistrationPlan, planFunctionRegistrations } from "./functionPlan";
+import { getFunctionRoutes } from "./getFunctionRoutes";
+import { nativeRegistrationSystemAbi, registrationSystemId, type DirectSystemCall } from "./ensureFunctionMigrations";
+
+export function encodeFunctionRegistrationCall(func: WorldFunction): DirectSystemCall {
+  const { namespace } = hexToResource(func.systemId);
+  const callData =
+    namespace === ""
+      ? encodeFunctionData({
+          abi: nativeRegistrationSystemAbi,
+          functionName: "registerRootFunctionSelector",
+          args: [
+            func.systemId,
+            // use system function signature as world signature
+            func.systemFunctionSignature,
+            func.systemFunctionSignature,
+          ],
+        })
+      : encodeFunctionData({
+          abi: nativeRegistrationSystemAbi,
+          functionName: "registerFunctionSelector",
+          args: [func.systemId, func.systemFunctionSignature],
+        });
+  return { systemId: registrationSystemId, callData };
+}
+
+export async function getFunctionPlan({
+  client,
+  worldDeploy,
+  functions,
+}: Pick<CommonDeployOptions, "client" | "worldDeploy"> & {
+  readonly functions: readonly WorldFunction[];
+}): Promise<FunctionRegistrationPlan> {
+  const registeredRoutes = await getFunctionRoutes({
+    client,
+    worldDeploy,
+    selectors: functions.map((func) => func.selector),
+  });
+  return planFunctionRegistrations(functions, registeredRoutes);
+}
+
+export async function verifyFunctions({
+  client,
+  worldDeploy,
+  functions,
+}: Pick<CommonDeployOptions, "client" | "worldDeploy"> & {
+  readonly functions: readonly WorldFunction[];
+}): Promise<void> {
+  const plan = await getFunctionPlan({ client, worldDeploy, functions });
+  assertFunctionPlanApplied(plan);
+}
 
 export async function ensureFunctions({
   client,
   worldDeploy,
-  functions,
-  indexerUrl,
-  chainId,
+  plan,
 }: CommonDeployOptions & {
-  readonly functions: readonly WorldFunction[];
+  readonly plan: FunctionRegistrationPlan;
 }): Promise<readonly Hex[]> {
-  const worldFunctions = await getFunctions({
-    client,
-    worldAddress: worldDeploy.address,
-    fromBlock: worldDeploy.deployBlock,
-    toBlock: worldDeploy.stateBlock,
-    indexerUrl,
-    chainId,
-  });
-  const worldSelectorToFunction = Object.fromEntries(worldFunctions.map((func) => [func.selector, func]));
-
-  const toSkip = functions.filter((func) => worldSelectorToFunction[func.selector]);
-  const toAdd = functions.filter((func) => !toSkip.includes(func));
-
-  if (toSkip.length) {
-    debug("functions already registered:", toSkip.map((func) => func.signature).join(", "));
-    const wrongSystem = toSkip.filter((func) => func.systemId !== worldSelectorToFunction[func.selector]?.systemId);
-    if (wrongSystem.length) {
-      console.warn(
-        "found",
-        wrongSystem.length,
-        "functions already registered but pointing at a different system ID:",
-        wrongSystem.map((func) => func.signature).join(", "),
-      );
-    }
+  if (plan.toSkip.length) {
+    debug("functions already registered:", plan.toSkip.map((func) => func.signature).join(", "));
   }
 
-  if (!toAdd.length) return [];
+  if (!plan.toAdd.length) return [];
 
-  debug("registering functions:", toAdd.map((func) => func.signature).join(", "));
+  debug("registering functions:", plan.toAdd.map((func) => func.signature).join(", "));
 
   return Promise.all(
-    toAdd.map((func) => {
-      const { namespace } = hexToResource(func.systemId);
-
-      // TODO: replace with batchCall (https://github.com/latticexyz/mud/issues/1645)
-      const params =
-        namespace === ""
-          ? ({
-              functionName: "registerRootFunctionSelector",
-              args: [
-                func.systemId,
-                // use system function signature as world signature
-                func.systemFunctionSignature,
-                func.systemFunctionSignature,
-              ],
-            } as const)
-          : ({
-              functionName: "registerFunctionSelector",
-              args: [func.systemId, func.systemFunctionSignature],
-            } as const);
+    plan.toAdd.map((func) => {
+      const call = encodeFunctionRegistrationCall(func);
 
       return pRetry(
         () =>
@@ -71,7 +80,8 @@ export async function ensureFunctions({
             chain: client.chain ?? null,
             address: worldDeploy.address,
             abi: worldAbi,
-            ...params,
+            functionName: "call",
+            args: [call.systemId, call.callData],
           }),
         {
           retries: 3,

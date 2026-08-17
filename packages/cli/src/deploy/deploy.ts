@@ -1,6 +1,6 @@
 import { Address, Hex, stringToHex } from "viem";
 import { deployWorld } from "./deployWorld";
-import { ensureTables } from "./ensureTables";
+import { ensureTables, getTablePlan } from "./ensureTables";
 import {
   CommonDeployOptions,
   Library,
@@ -10,9 +10,9 @@ import {
   supportedStoreVersions,
   supportedWorldVersions,
 } from "./common";
-import { ensureSystems } from "./ensureSystems";
+import { assertPostLifecycleSystemStates, ensureSystems, verifySystems } from "./ensureSystems";
 import { getWorldDeploy } from "./getWorldDeploy";
-import { ensureFunctions } from "./ensureFunctions";
+import { ensureFunctions, verifyFunctions } from "./ensureFunctions";
 import { ensureModules } from "./ensureModules";
 import { ensureNamespaceOwner } from "./ensureNamespaceOwner";
 import { debug } from "./debug";
@@ -26,6 +26,20 @@ import { deployCustomWorld } from "./deployCustomWorld";
 import { uniqueBy } from "@latticexyz/common/utils";
 import { getLibraryMap } from "./getLibraryMap";
 import { ensureContractsDeployed, ensureDeployer, waitForTransactions } from "@latticexyz/common/internal";
+import { getBlockNumber } from "viem/actions";
+import {
+  assertFunctionMigrationOwnership,
+  ensureFunctionMigrationContract,
+  ensureFunctionMigrations,
+  getFunctionMigrationSnapshot,
+  getRegistrationBootstrapPlan,
+  getSystemStates,
+  getSystemMigrationPlan,
+  hasExactNativeRegistrationFunction,
+  replaceSystemFunctionSignature,
+  validateFunctionMigrationConfig,
+  verifyFunctionMigrations,
+} from "./ensureFunctionMigrations";
 
 type DeployOptions = {
   config: World;
@@ -80,23 +94,31 @@ export async function deploy({
     }[];
   }
 > {
-  const deployerAddress = initialDeployerAddress ?? (await ensureDeployer(client));
+  // Reject malformed lifecycle declarations before deploying a new World or
+  // performing any RPC-dependent deployment planning.
+  validateFunctionMigrationConfig({ config, systems });
 
-  const worldDeploy = existingWorldAddress
-    ? await getWorldDeploy(client, existingWorldAddress, worldDeployBlock)
-    : config.deploy.customWorld
+  let deployerAddress = initialDeployerAddress;
+  let worldDeploy: WorldDeploy;
+  if (existingWorldAddress) {
+    worldDeploy = await getWorldDeploy(client, existingWorldAddress, worldDeployBlock);
+  } else {
+    const newWorldDeployerAddress = deployerAddress ?? (await ensureDeployer(client));
+    deployerAddress = newWorldDeployerAddress;
+    worldDeploy = config.deploy.customWorld
       ? await deployCustomWorld({
           client,
-          deployerAddress,
+          deployerAddress: newWorldDeployerAddress,
           artifacts,
           customWorld: config.deploy.customWorld,
         })
       : await deployWorld(
           client,
-          deployerAddress,
+          newWorldDeployerAddress,
           salt ?? `0x${randomBytes(32).toString("hex")}`,
           config.deploy.upgradeableWorldImplementation,
         );
+  }
 
   const commonDeployOptions = {
     client,
@@ -112,31 +134,131 @@ export async function deploy({
     throw new Error(`Unsupported World version: ${worldDeploy.worldVersion}`);
   }
 
+  const functions = systems.flatMap((system) => system.worldFunctions);
+  const migrationSnapshot = await getFunctionMigrationSnapshot({
+    ...commonDeployOptions,
+    config,
+    functions,
+    systems,
+  });
+  const tablePlan = await getTablePlan({ ...commonDeployOptions, tables });
+
+  // For existing Worlds, do not deploy even the deterministic deployer until selector conflicts have failed closed.
+  const resolvedDeployerAddress = deployerAddress ?? (await ensureDeployer(client));
+
   const libraryMap = getLibraryMap(libraries);
+  const systemMigrationPlan = getSystemMigrationPlan(
+    migrationSnapshot.plan,
+    migrationSnapshot.systemStates,
+    systems,
+    resolvedDeployerAddress,
+    libraryMap,
+    migrationSnapshot.resourceAccess,
+  );
+  const bootstrapPlan = await getRegistrationBootstrapPlan({
+    client,
+    worldDeploy,
+    deployerAddress: resolvedDeployerAddress,
+    migrationPlan: migrationSnapshot.plan,
+    requiresSystemReconciliation: systemMigrationPlan.requiresSystemReconciliation,
+    routes: migrationSnapshot.routes,
+    registrationSystemMigration: config.deploy.registrationSystemMigration,
+  });
+  await assertFunctionMigrationOwnership({
+    client,
+    worldDeploy,
+    migrationPlan: migrationSnapshot.plan,
+    bootstrapPlan,
+    systemRenames: systemMigrationPlan.renames,
+    targetRegistrations: systemMigrationPlan.targetRegistrations,
+    reconciliationSystemIds: systemMigrationPlan.reconciliationSystemIds,
+    configuredResourceIds: [...tables.map((table) => table.tableId), ...systems.map((system) => system.systemId)],
+  });
+  await ensureFunctionMigrationContract({
+    client,
+    deployerAddress: resolvedDeployerAddress,
+    bootstrapPlan,
+  });
+
   const deployedContracts = await ensureContractsDeployed({
     ...commonDeployOptions,
-    deployerAddress,
+    deployerAddress: resolvedDeployerAddress,
     contracts: [
       ...libraries.map((library) => ({
-        bytecode: library.prepareDeploy(deployerAddress, libraryMap).bytecode,
+        bytecode: library.prepareDeploy(resolvedDeployerAddress, libraryMap).bytecode,
         deployedBytecodeSize: library.deployedBytecodeSize,
         debugLabel: `${library.path}:${library.name} library`,
       })),
       ...systems.map((system) => ({
-        bytecode: system.prepareDeploy(deployerAddress, libraryMap).bytecode,
+        bytecode: system.prepareDeploy(resolvedDeployerAddress, libraryMap).bytecode,
         deployedBytecodeSize: system.deployedBytecodeSize,
         debugLabel: `${resourceToLabel(system)} system`,
       })),
       ...modules.map((mod) => ({
-        bytecode: mod.prepareDeploy(deployerAddress, libraryMap).bytecode,
+        bytecode: mod.prepareDeploy(resolvedDeployerAddress, libraryMap).bytecode,
         deployedBytecodeSize: mod.deployedBytecodeSize,
         debugLabel: `${mod.name} module`,
       })),
     ],
   });
 
+  const lifecycleTargetSystemIds = [
+    ...systemMigrationPlan.renames.map((rename) => rename.targetSystemId),
+    ...systemMigrationPlan.targetRegistrations.map((target) => target.systemId),
+  ];
+  const lifecycleNamespaceTxs = await ensureNamespaceOwner({
+    ...commonDeployOptions,
+    resourceIds: lifecycleTargetSystemIds,
+  });
+  await waitForTransactions({
+    client,
+    hashes: lifecycleNamespaceTxs,
+    debugLabel: "selector migration namespace registrations",
+  });
+
+  // Apply lifecycle CAS operations before unrelated table/System writes. Missing or
+  // upgraded selector targets are registered inside this same atomic World batch.
+  const migrationTxs = await ensureFunctionMigrations({
+    ...commonDeployOptions,
+    migrationPlan: migrationSnapshot.plan,
+    bootstrapPlan,
+    systemRenames: systemMigrationPlan.renames,
+    targetRegistrations: systemMigrationPlan.targetRegistrations,
+  });
+  await waitForTransactions({
+    client,
+    hashes: migrationTxs,
+    debugLabel: "selector and system migrations",
+  });
+  const postMigrationBlockNumber = await getBlockNumber(client);
+  const postMigrationSystemStates = await getSystemStates({
+    client,
+    worldDeploy: { ...worldDeploy, stateBlock: postMigrationBlockNumber },
+    systemIds: [...systems.map((system) => system.systemId), ...systems.flatMap((system) => system.allowedSystemIds)],
+  });
+  assertPostLifecycleSystemStates({
+    systemIds: [...systems.map((system) => system.systemId), ...systems.flatMap((system) => system.allowedSystemIds)],
+    originalStates: migrationSnapshot.systemStates,
+    currentStates: postMigrationSystemStates,
+    lifecycleTargets: [
+      ...systemMigrationPlan.targetRegistrations.map((target) => ({
+        systemId: target.systemId,
+        address: target.system,
+        publicAccess: target.publicAccess,
+      })),
+      ...systemMigrationPlan.renames.map((rename) => ({
+        systemId: rename.targetSystemId,
+        address: rename.targetSystem,
+        publicAccess: rename.targetPublicAccess,
+      })),
+    ],
+  });
+
   const namespaceTxs = await ensureNamespaceOwner({
     ...commonDeployOptions,
+    worldDeploy: { ...worldDeploy, stateBlock: postMigrationBlockNumber },
+    indexerUrl: lifecycleNamespaceTxs.length > 0 || migrationTxs.length > 0 ? undefined : indexerUrl,
+    chainId: lifecycleNamespaceTxs.length > 0 || migrationTxs.length > 0 ? undefined : chainId,
     resourceIds: [...tables.map(({ tableId }) => tableId), ...systems.map(({ systemId }) => systemId)],
   });
   // Wait for namespaces to be available, otherwise referencing them below may fail.
@@ -144,14 +266,25 @@ export async function deploy({
   await waitForTransactions({ client, hashes: namespaceTxs, debugLabel: "namespace registrations" });
 
   const tableTxs = await ensureTables({
-    ...commonDeployOptions,
-    tables,
+    client,
+    worldDeploy,
+    plan: tablePlan,
   });
   const systemTxs = await ensureSystems({
     ...commonDeployOptions,
-    deployerAddress,
+    worldDeploy: { ...worldDeploy, stateBlock: postMigrationBlockNumber },
+    // A just-mined lifecycle batch may not be reflected by the indexer yet.
+    // Read the authoritative post-migration System state from RPC instead.
+    indexerUrl: migrationTxs.length > 0 ? undefined : indexerUrl,
+    chainId: migrationTxs.length > 0 ? undefined : chainId,
+    deployerAddress: resolvedDeployerAddress,
     libraryMap,
     systems,
+    systemStates: migrationSnapshot.systemStates,
+    accessSystemStates: postMigrationSystemStates,
+    useNativeSystemReplacement:
+      bootstrapPlan != null ||
+      hasExactNativeRegistrationFunction(migrationSnapshot.routes, replaceSystemFunctionSignature),
   });
   // Wait for tables and systems to be available, otherwise referencing their resource IDs below may fail.
   // This is only here because OPStack chains don't let us estimate gas with pending block tag.
@@ -163,11 +296,11 @@ export async function deploy({
 
   const functionTxs = await ensureFunctions({
     ...commonDeployOptions,
-    functions: systems.flatMap((system) => system.worldFunctions),
+    plan: migrationSnapshot.plan.functionPlan,
   });
   const moduleTxs = await ensureModules({
     ...commonDeployOptions,
-    deployerAddress,
+    deployerAddress: resolvedDeployerAddress,
     libraryMap,
     modules,
   });
@@ -198,7 +331,7 @@ export async function deploy({
 
   const tagTxs = await ensureResourceTags({
     ...commonDeployOptions,
-    deployerAddress,
+    deployerAddress: resolvedDeployerAddress,
     libraryMap,
     tags: [...namespaceTags, ...tableTags, ...systemTags],
     valueToHex: stringToHex,
@@ -208,6 +341,28 @@ export async function deploy({
     client,
     hashes: [...functionTxs, ...moduleTxs, ...tagTxs],
     debugLabel: "remaining transactions",
+  });
+
+  const latestBlockNumber = await getBlockNumber(client);
+  await verifySystems({
+    client,
+    worldDeploy: { ...worldDeploy, stateBlock: latestBlockNumber },
+    deployerAddress: resolvedDeployerAddress,
+    libraryMap,
+    systems,
+  });
+  await verifyFunctions({
+    client,
+    worldDeploy: { ...worldDeploy, stateBlock: latestBlockNumber },
+    functions,
+  });
+  await verifyFunctionMigrations({
+    client,
+    worldDeploy: { ...worldDeploy, stateBlock: latestBlockNumber },
+    migrationPlan: migrationSnapshot.plan,
+    systemRenames: systemMigrationPlan.renames,
+    targetRegistrations: systemMigrationPlan.targetRegistrations,
+    bootstrapPlan,
   });
 
   debug("deploy complete");

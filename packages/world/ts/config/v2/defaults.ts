@@ -39,6 +39,10 @@ export const DEPLOY_DEFAULTS = {
   deploysDirectory: "./deploys",
   worldsFile: "./worlds.json",
   upgradeableWorldImplementation: false,
+  functionRouteMigrations: [],
+  functionSelectorRemovals: [],
+  systemRetirements: [],
+  registrationSystemMigration: undefined,
 } as const satisfies DeployInput;
 
 export type DEPLOY_DEFAULTS = typeof DEPLOY_DEFAULTS;

@@ -20,6 +20,7 @@ import { UserDelegationControl } from "../../../codegen/tables/UserDelegationCon
 import { NamespaceDelegationControl } from "../../../codegen/tables/NamespaceDelegationControl.sol";
 import { ISystemHook } from "../../../ISystemHook.sol";
 import { IWorldErrors } from "../../../IWorldErrors.sol";
+import { IWorldEvents } from "../../../IWorldEvents.sol";
 import { IDelegationControl } from "../../../IDelegationControl.sol";
 
 import { SystemHooks } from "../../../codegen/tables/SystemHooks.sol";
@@ -31,6 +32,7 @@ import { requireNamespace } from "../../../requireNamespace.sol";
 import { requireValidNamespace } from "../../../requireValidNamespace.sol";
 
 import { LimitedCallContext } from "../LimitedCallContext.sol";
+import { ACCESS_MANAGEMENT_SYSTEM_ID, BALANCE_TRANSFER_SYSTEM_ID, BATCH_CALL_SYSTEM_ID, REGISTRATION_SYSTEM_ID } from "../constants.sol";
 import { createDelegation } from "./createDelegation.sol";
 
 /**
@@ -87,8 +89,8 @@ abstract contract WorldRegistrationSystem is System, IWorldErrors, LimitedCallCo
     // Require the provided address to implement the ISystemHook interface
     requireInterface(address(hookAddress), type(ISystemHook).interfaceId);
 
-    // Require the system to exist
-    AccessControl._requireExistence(systemId);
+    // Require the system to be active (retired system IDs remain registered as tombstones)
+    _requireActiveSystem(systemId);
 
     // Require the system's namespace to exist
     AccessControl._requireExistence(systemId.getNamespaceId());
@@ -128,55 +130,149 @@ abstract contract WorldRegistrationSystem is System, IWorldErrors, LimitedCallCo
    * @param publicAccess Flag indicating if access control check is bypassed
    */
   function registerSystem(ResourceId systemId, System system, bool publicAccess) public virtual onlyDelegatecall {
+    ResourceId namespaceId = _validateSystemRegistration(systemId, system);
+
+    // Check if a system already exists at this system ID
+    address existingSystem = Systems._getSystem(systemId);
+
+    // A resource ID without an active system is a permanent retirement tombstone
+    if (existingSystem == address(0) && ResourceIds._getExists(systemId)) {
+      revert World_SystemAlreadyRetired(systemId, systemId.toString());
+    }
+
+    _requireSystemAddressAvailable(systemId, system);
+    _setSystemRegistration(systemId, namespaceId, existingSystem, system, publicAccess);
+  }
+
+  /**
+   * @notice Registers or replaces a system only if its current state matches the expected state.
+   * @dev This compare-and-swap primitive prevents a deployment planned against stale state from replacing a
+   * concurrently upgraded system. An expected zero address is only valid for a never-used system ID; retired IDs
+   * remain permanent tombstones. Repeating an already-applied replacement is a no-op when all desired state matches.
+   * If the expected and new implementation are the same, `publicAccess` and the system's default namespace access
+   * are safely reconciled.
+   * @param systemId The unique identifier for the system
+   * @param expectedSystem The implementation expected to be registered, or zero for a never-used ID
+   * @param expectedPublicAccess The public access flag expected in the current registration
+   * @param newSystem The new implementation to register
+   * @param publicAccess Flag indicating if access control checks are bypassed when calling the system
+   */
+  function replaceSystem(
+    ResourceId systemId,
+    address expectedSystem,
+    bool expectedPublicAccess,
+    System newSystem,
+    bool publicAccess
+  ) public virtual onlyDelegatecall {
+    ResourceId namespaceId = _validateSystemRegistration(systemId, newSystem);
+    (address actualSystem, bool actualPublicAccess) = Systems._get(systemId);
+
+    if (actualSystem != address(0)) {
+      // Fail closed if the forward and reverse registries disagree about the implementation being replaced.
+      ResourceId registrySystemId = SystemRegistry._get(actualSystem);
+      if (ResourceId.unwrap(registrySystemId) != ResourceId.unwrap(systemId)) {
+        revert World_SystemRegistryMismatch(actualSystem, systemId, registrySystemId);
+      }
+    }
+
+    // An exact retry of a completed replacement is a no-op even though its original expectation is now stale.
+    if (
+      actualSystem == address(newSystem) &&
+      actualPublicAccess == publicAccess &&
+      ResourceAccess._get(namespaceId, address(newSystem))
+    ) return;
+
+    if (actualSystem != expectedSystem || actualPublicAccess != expectedPublicAccess) {
+      revert World_SystemStateMismatch(
+        systemId,
+        expectedSystem,
+        expectedPublicAccess,
+        actualSystem,
+        actualPublicAccess
+      );
+    }
+
+    if (actualSystem == address(0) && ResourceIds._getExists(systemId)) {
+      // A registered resource without an active implementation is a permanent retirement tombstone.
+      revert World_SystemAlreadyRetired(systemId, systemId.toString());
+    }
+
+    _requireSystemAddressAvailable(systemId, newSystem);
+
+    _setSystemRegistration(systemId, namespaceId, actualSystem, newSystem, publicAccess);
+
+    emit IWorldEvents.WorldSystemReplaced(systemId, actualSystem, address(newSystem), publicAccess);
+  }
+
+  /**
+   * @notice Permanently retires an active system.
+   * @dev The resource ID remains registered as a tombstone and can never be reused.
+   * Core init Systems cannot be retired; replace their implementations at the stable IDs instead.
+   * Repeated calls for an already retired system are no-ops.
+   * @param systemId The ID of the system to retire
+   * @param expectedSystem The system address expected to be registered at the ID
+   * @param expectedPublicAccess The public access flag expected in the current registration
+   */
+  function retireSystem(
+    ResourceId systemId,
+    address expectedSystem,
+    bool expectedPublicAccess
+  ) public virtual onlyDelegatecall {
     // Require the provided system ID to have type RESOURCE_SYSTEM
     if (systemId.getType() != RESOURCE_SYSTEM) {
       revert World_InvalidResourceType(RESOURCE_SYSTEM, systemId, systemId.toString());
     }
 
-    // Require the system's namespace to exist
-    ResourceId namespaceId = systemId.getNamespaceId();
-    AccessControl._requireExistence(namespaceId);
-
-    // Require the caller to own the namespace
-    AccessControl._requireOwner(namespaceId, _msgSender());
-
-    // Require the provided address to implement the WorldContextConsumer interface
-    requireInterface(address(system), type(IWorldContextConsumer).interfaceId);
-
-    // Require the name to not be the namespace's root name
-    if (systemId.getName() == ROOT_NAME) revert World_InvalidResourceId(systemId, systemId.toString());
-
-    // Require this system to not be registered at a different system ID yet
-    ResourceId existingSystemId = SystemRegistry._get(address(system));
+    // Core init System IDs are permanent protocol entrypoints. They may be
+    // compare-and-swap replaced, but a tombstone would make them unrecoverable.
+    bytes32 unwrappedSystemId = ResourceId.unwrap(systemId);
     if (
-      ResourceId.unwrap(existingSystemId) != 0 && ResourceId.unwrap(existingSystemId) != ResourceId.unwrap(systemId)
+      unwrappedSystemId == ResourceId.unwrap(ACCESS_MANAGEMENT_SYSTEM_ID) ||
+      unwrappedSystemId == ResourceId.unwrap(BALANCE_TRANSFER_SYSTEM_ID) ||
+      unwrappedSystemId == ResourceId.unwrap(BATCH_CALL_SYSTEM_ID) ||
+      unwrappedSystemId == ResourceId.unwrap(REGISTRATION_SYSTEM_ID)
     ) {
-      revert World_SystemAlreadyExists(address(system));
+      revert World_SystemCannotBeRetired(systemId, systemId.toString());
     }
 
-    // Check if a system already exists at this system ID
-    address existingSystem = Systems._getSystem(systemId);
+    ResourceId namespaceId = systemId.getNamespaceId();
 
-    // If there is an existing system with this system ID, remove it
-    if (existingSystem != address(0)) {
-      // Remove the existing system from the system registry
-      SystemRegistry._deleteRecord(existingSystem);
+    // Require the system's namespace to exist and the caller to own it
+    AccessControl._requireExistence(namespaceId);
+    AccessControl._requireOwner(systemId, _msgSender());
 
-      // Remove the existing system's access to its namespace
-      ResourceAccess._deleteRecord(namespaceId, existingSystem);
-    } else {
-      // Otherwise, this is a new system, so register its resource ID
-      ResourceIds._setExists(systemId, true);
+    (address actualSystem, bool actualPublicAccess) = Systems._get(systemId);
+
+    // A registered system resource without an active address is already retired
+    if (actualSystem == address(0)) {
+      if (ResourceIds._getExists(systemId)) return;
+      revert World_ResourceNotFound(systemId, systemId.toString());
     }
 
-    // Systems = mapping from system ID to system address and public access flag
-    Systems._set(systemId, address(system), publicAccess);
+    // Compare-and-swap guard against retiring a replacement system
+    if (actualSystem != expectedSystem || actualPublicAccess != expectedPublicAccess) {
+      revert World_SystemStateMismatch(
+        systemId,
+        expectedSystem,
+        expectedPublicAccess,
+        actualSystem,
+        actualPublicAccess
+      );
+    }
 
-    // SystemRegistry = mapping from system address to system ID
-    SystemRegistry._set(address(system), systemId);
+    // Verify the reverse registry before deleting it, so inconsistent state fails closed
+    ResourceId registrySystemId = SystemRegistry._get(actualSystem);
+    if (ResourceId.unwrap(registrySystemId) != ResourceId.unwrap(systemId)) {
+      revert World_SystemRegistryMismatch(actualSystem, systemId, registrySystemId);
+    }
 
-    // Grant the system access to its namespace
-    ResourceAccess._set(namespaceId, address(system), true);
+    // Remove all state that makes the system active, but keep ResourceIds as a permanent tombstone
+    SystemHooks._deleteRecord(systemId);
+    SystemRegistry._deleteRecord(actualSystem);
+    ResourceAccess._deleteRecord(namespaceId, actualSystem);
+    Systems._deleteRecord(systemId);
+
+    emit IWorldEvents.WorldSystemRetired(systemId, actualSystem);
   }
 
   /**
@@ -195,8 +291,8 @@ abstract contract WorldRegistrationSystem is System, IWorldErrors, LimitedCallCo
       revert World_InvalidResourceType(RESOURCE_SYSTEM, systemId, systemId.toString());
     }
 
-    // Require the resource to exist
-    AccessControl._requireExistence(systemId);
+    // Require the system to be active (retired system IDs remain registered as tombstones)
+    _requireActiveSystem(systemId);
 
     // Require the caller to own the namespace
     AccessControl._requireOwner(systemId, _msgSender());
@@ -236,6 +332,13 @@ abstract contract WorldRegistrationSystem is System, IWorldErrors, LimitedCallCo
     // Require the caller to own the root namespace
     AccessControl._requireOwner(ROOT_NAMESPACE_ID, _msgSender());
 
+    // Root aliases must still resolve to an active system. In particular, a
+    // retired resource ID is a tombstone and must not become callable again.
+    if (systemId.getType() != RESOURCE_SYSTEM) {
+      revert World_InvalidResourceType(RESOURCE_SYSTEM, systemId, systemId.toString());
+    }
+    _requireActiveSystem(systemId);
+
     // Compute the function selector from the provided signature
     worldFunctionSelector = bytes4(keccak256(bytes(worldFunctionSignature)));
     bytes4 systemFunctionSelector = bytes4(keccak256(bytes(systemFunctionSignature)));
@@ -251,6 +354,117 @@ abstract contract WorldRegistrationSystem is System, IWorldErrors, LimitedCallCo
     // Register the function signatures for offchain use
     FunctionSignatures._set(systemFunctionSelector, systemFunctionSignature);
     FunctionSignatures._set(worldFunctionSelector, worldFunctionSignature);
+  }
+
+  /**
+   * @notice Replaces the complete route for an existing World function selector.
+   * @dev This is a root-owner recovery primitive. Both sides of the transition are explicit so a migration can
+   * safely change the destination System ID, the destination function selector, or both. Destination signature
+   * metadata is written from the supplied signature, including on an idempotent route retry.
+   * @param worldFunctionSelector The World function selector whose route is replaced
+   * @param expectedSystemId The system ID expected in the current route
+   * @param expectedSystemFunctionSelector The system function selector expected in the current route
+   * @param newSystemId The active destination system ID
+   * @param newSystemFunctionSignature The destination system function signature; its selector is derived onchain
+   */
+  function replaceFunctionRoute(
+    bytes4 worldFunctionSelector,
+    ResourceId expectedSystemId,
+    bytes4 expectedSystemFunctionSelector,
+    ResourceId newSystemId,
+    string memory newSystemFunctionSignature
+  ) public virtual onlyDelegatecall {
+    // Raw selector routing is global, so only the root namespace owner may change it
+    AccessControl._requireOwner(ROOT_NAMESPACE_ID, _msgSender());
+
+    // Require the destination to be an active system
+    if (newSystemId.getType() != RESOURCE_SYSTEM) {
+      revert World_InvalidResourceType(RESOURCE_SYSTEM, newSystemId, newSystemId.toString());
+    }
+    _requireActiveSystem(newSystemId);
+
+    bytes4 newSystemFunctionSelector = bytes4(keccak256(bytes(newSystemFunctionSignature)));
+
+    (ResourceId actualSystemId, bytes4 actualSystemFunctionSelector) = FunctionSelectors._get(worldFunctionSelector);
+
+    // Idempotent retry after a successful replacement. Reconcile the offchain signature metadata as well.
+    if (
+      ResourceId.unwrap(actualSystemId) == ResourceId.unwrap(newSystemId) &&
+      actualSystemFunctionSelector == newSystemFunctionSelector
+    ) {
+      FunctionSignatures._set(newSystemFunctionSelector, newSystemFunctionSignature);
+      return;
+    }
+
+    // Compare-and-swap guard against overwriting an unexpected route
+    if (
+      ResourceId.unwrap(actualSystemId) != ResourceId.unwrap(expectedSystemId) ||
+      actualSystemFunctionSelector != expectedSystemFunctionSelector
+    ) {
+      revert World_FunctionSelectorMismatch(
+        worldFunctionSelector,
+        expectedSystemId,
+        expectedSystemFunctionSelector,
+        actualSystemId,
+        actualSystemFunctionSelector
+      );
+    }
+
+    FunctionSelectors._set(worldFunctionSelector, newSystemId, newSystemFunctionSelector);
+    FunctionSignatures._set(newSystemFunctionSelector, newSystemFunctionSignature);
+
+    emit IWorldEvents.WorldFunctionRouteReplaced(
+      worldFunctionSelector,
+      expectedSystemId,
+      newSystemId,
+      expectedSystemFunctionSelector,
+      newSystemFunctionSelector
+    );
+  }
+
+  /**
+   * @notice Unregisters a World function selector if it still matches the expected route.
+   * @dev This is a root-owner recovery primitive. FunctionSignatures metadata is intentionally
+   * retained because signatures are globally keyed and can be shared by other routes.
+   * Repeated calls after a successful unregister are no-ops.
+   * @param worldFunctionSelector The World function selector to unregister
+   * @param expectedSystemId The system ID expected in the current route
+   * @param expectedSystemFunctionSelector The system function selector expected in the current route
+   */
+  function unregisterFunctionSelector(
+    bytes4 worldFunctionSelector,
+    ResourceId expectedSystemId,
+    bytes4 expectedSystemFunctionSelector
+  ) public virtual onlyDelegatecall {
+    // Raw selector routing is global, so only the root namespace owner may change it
+    AccessControl._requireOwner(ROOT_NAMESPACE_ID, _msgSender());
+
+    (ResourceId actualSystemId, bytes4 actualSystemFunctionSelector) = FunctionSelectors._get(worldFunctionSelector);
+
+    // Idempotent retry after a successful unregister
+    if (ResourceId.unwrap(actualSystemId) == 0 && actualSystemFunctionSelector == bytes4(0)) return;
+
+    // Compare-and-swap guard against deleting an unexpected route
+    if (
+      ResourceId.unwrap(actualSystemId) != ResourceId.unwrap(expectedSystemId) ||
+      actualSystemFunctionSelector != expectedSystemFunctionSelector
+    ) {
+      revert World_FunctionSelectorMismatch(
+        worldFunctionSelector,
+        expectedSystemId,
+        expectedSystemFunctionSelector,
+        actualSystemId,
+        actualSystemFunctionSelector
+      );
+    }
+
+    FunctionSelectors._deleteRecord(worldFunctionSelector);
+
+    emit IWorldEvents.WorldFunctionSelectorUnregistered(
+      worldFunctionSelector,
+      expectedSystemId,
+      expectedSystemFunctionSelector
+    );
   }
 
   /**
@@ -336,5 +550,68 @@ abstract contract WorldRegistrationSystem is System, IWorldErrors, LimitedCallCo
 
     // Delete the delegation control
     NamespaceDelegationControl.deleteRecord(namespaceId);
+  }
+
+  /**
+   * @dev Validate the invariant and authorization checks shared by system registration primitives.
+   */
+  function _validateSystemRegistration(
+    ResourceId systemId,
+    System system
+  ) internal view returns (ResourceId namespaceId) {
+    if (systemId.getType() != RESOURCE_SYSTEM) {
+      revert World_InvalidResourceType(RESOURCE_SYSTEM, systemId, systemId.toString());
+    }
+
+    namespaceId = systemId.getNamespaceId();
+    AccessControl._requireExistence(namespaceId);
+    AccessControl._requireOwner(namespaceId, _msgSender());
+
+    requireInterface(address(system), type(IWorldContextConsumer).interfaceId);
+
+    if (systemId.getName() == ROOT_NAME) revert World_InvalidResourceId(systemId, systemId.toString());
+  }
+
+  /**
+   * @dev Require an implementation address to be unused or already associated with the target system ID.
+   */
+  function _requireSystemAddressAvailable(ResourceId systemId, System system) internal view {
+    ResourceId existingSystemId = SystemRegistry._get(address(system));
+    if (
+      ResourceId.unwrap(existingSystemId) != 0 && ResourceId.unwrap(existingSystemId) != ResourceId.unwrap(systemId)
+    ) {
+      revert World_SystemAlreadyExists(address(system));
+    }
+  }
+
+  /**
+   * @dev Apply the forward registry, reverse registry, resource ID, and default namespace access atomically.
+   */
+  function _setSystemRegistration(
+    ResourceId systemId,
+    ResourceId namespaceId,
+    address existingSystem,
+    System newSystem,
+    bool publicAccess
+  ) internal {
+    if (existingSystem == address(0)) {
+      ResourceIds._setExists(systemId, true);
+    } else if (existingSystem != address(newSystem)) {
+      SystemRegistry._deleteRecord(existingSystem);
+      ResourceAccess._deleteRecord(namespaceId, existingSystem);
+    }
+
+    Systems._set(systemId, address(newSystem), publicAccess);
+    SystemRegistry._set(address(newSystem), systemId);
+    ResourceAccess._set(namespaceId, address(newSystem), true);
+  }
+
+  /**
+   * @dev Require a system ID to currently resolve to an implementation address.
+   */
+  function _requireActiveSystem(ResourceId systemId) internal view {
+    if (Systems._getSystem(systemId) == address(0)) {
+      revert World_ResourceNotFound(systemId, systemId.toString());
+    }
   }
 }

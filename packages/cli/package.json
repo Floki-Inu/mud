@@ -35,7 +35,7 @@
     "clean:test-tables": "shx rm -rf src/**/codegen",
     "dev": "tsup --watch",
     "lint": "eslint . --ext .ts",
-    "test": "tsc --noEmit && forge test",
+    "test": "tsc --noEmit && vitest --run --passWithNoTests && forge test",
     "test:ci": "pnpm run test"
   },
   "dependencies": {

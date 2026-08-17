@@ -4,9 +4,9 @@ import path from "path";
 import type { CommandModule } from "yargs";
 import { MUDError } from "@latticexyz/common/errors";
 import { logError } from "../utils/errors";
-import localPackageJson from "../../package.json" with { type: "json" };
 import { globSync } from "glob";
 import { mudPackages } from "../mudPackages";
+import { cliPackageInfo } from "../version";
 
 type Options = {
   backup?: boolean;
@@ -88,7 +88,7 @@ async function resolveVersion(options: Options) {
   let npmResult: any;
   try {
     console.log(chalk.blue(`Fetching available versions`));
-    npmResult = await (await fetch(`https://registry.npmjs.org/${localPackageJson.name}`)).json();
+    npmResult = await (await fetch(`https://registry.npmjs.org/${cliPackageInfo.name}`)).json();
   } catch (e) {
     throw new MUDError(`Could not fetch available MUD versions`);
   }

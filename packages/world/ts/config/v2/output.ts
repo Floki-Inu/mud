@@ -1,7 +1,7 @@
 import { Store } from "@latticexyz/store";
 import { Namespace as StoreNamespace } from "@latticexyz/store/internal";
 import { DynamicResolution, ValueWithType } from "./dynamicResolution";
-import { Hex } from "viem";
+import { Address, Hex } from "viem";
 
 export type Module = {
   /** Should this module be installed as a root module? */
@@ -97,6 +97,30 @@ export type Deploy = {
   readonly worldsFile: string;
   /** Deploy the World as an upgradeable proxy */
   readonly upgradeableWorldImplementation: boolean;
+  /** Explicit selector routes to replace during an existing World deployment. */
+  readonly functionRouteMigrations: readonly {
+    readonly worldSelector: Hex;
+    readonly fromSystemId: Hex;
+    readonly fromSystemFunctionSelector: Hex;
+    readonly toSystemId: Hex;
+    readonly toSystemFunctionSelector: Hex;
+  }[];
+  /** Explicit selector routes to remove during an existing World deployment. */
+  readonly functionSelectorRemovals: readonly {
+    readonly worldSelector: Hex;
+    readonly expectedSystemId: Hex;
+    readonly expectedSystemFunctionSelector: Hex;
+  }[];
+  /** Legacy Systems to retire after their selector routes have been migrated or removed. */
+  readonly systemRetirements: readonly {
+    readonly systemId: Hex;
+  }[];
+  /** Guarded opt-in for replacing a legacy/custom core RegistrationSystem. */
+  readonly registrationSystemMigration:
+    | {
+        readonly expectedSystem: Address;
+      }
+    | undefined;
   /**
    * Deploy the World using a custom implementation. This world must implement the same interface as `World.sol` so that it can initialize core modules, etc.
    * If you want to extend the world with new functions or override existing registered functions, we recommend using [root systems](https://mud.dev/world/systems#root-systems).

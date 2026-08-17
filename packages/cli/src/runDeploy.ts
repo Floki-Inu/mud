@@ -1,6 +1,5 @@
 import path from "node:path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import packageJson from "../package.json";
 import { InferredOptionTypes, Options } from "yargs";
 import { deploy } from "./deploy/deploy";
 import { createWalletClient, http, Hex, isHex, stringToHex } from "viem";
@@ -20,6 +19,7 @@ import { configToModules } from "./deploy/configToModules";
 import { findContractArtifacts } from "@latticexyz/world/node";
 import { enableAutomine } from "./utils/enableAutomine";
 import { defaultChains } from "./defaultChains";
+import { cliPackageInfo } from "./version";
 
 export const deployOptions = {
   configPath: { type: "string", desc: "Path to the MUD config file" },
@@ -72,7 +72,7 @@ export async function runDeploy(opts: DeployOptions): Promise<WorldDeploy> {
   const config = (await loadConfig(configPath)) as WorldConfig;
   const rootDir = path.dirname(configPath);
 
-  console.log(chalk.green(`\nUsing ${packageJson.name}@${packageJson.version}`));
+  console.log(chalk.green(`\nUsing ${cliPackageInfo.name}@${cliPackageInfo.version}`));
 
   if (opts.printConfig) {
     console.log(chalk.green("\nResolved config:\n"), JSON.stringify(config, null, 2));

@@ -19,7 +19,7 @@ export async function getFunctions({
   readonly indexerUrl?: string;
   readonly chainId?: number;
 }): Promise<readonly WorldFunction[]> {
-  // This assumes we only use `FunctionSelectors._set(...)`, which is true as of this writing.
+  // getRecords folds Set/Splice/Delete logs into the current live selector rows.
   debug("looking up function selectors for", worldAddress);
 
   const { records: selectors } = await getRecords({

@@ -20,7 +20,7 @@ const mudPackages: MudPackages = Object.fromEntries(
 
 export default defineConfig((opts) => ({
   ...baseConfig(opts),
-  entry: ["src/index.ts", "src/mud.ts"],
+  entry: ["src/index.ts", "src/mud.ts", "src/version.ts"],
   env: {
     MUD_PACKAGES: JSON.stringify(mudPackages),
   },

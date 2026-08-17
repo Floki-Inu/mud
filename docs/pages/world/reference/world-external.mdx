@@ -263,6 +263,44 @@ error World_SystemAlreadyExists(address system);
 | -------- | --------- | -------------------------- |
 | `system` | `address` | The address of the system. |
 
+#### World_SystemAlreadyRetired
+
+Raised when trying to register a System at a permanently retired System ID.
+
+```solidity
+error World_SystemAlreadyRetired(ResourceId systemId, string systemIdString);
+```
+
+#### World_SystemCannotBeRetired
+
+Raised when trying to permanently retire a protected core System.
+
+```solidity
+error World_SystemCannotBeRetired(ResourceId systemId, string systemIdString);
+```
+
+#### World_SystemStateMismatch
+
+Raised when the current System implementation or public-access flag does not match the expected state.
+
+```solidity
+error World_SystemStateMismatch(
+  ResourceId systemId,
+  address expectedSystem,
+  bool expectedPublicAccess,
+  address actualSystem,
+  bool actualPublicAccess
+);
+```
+
+#### World_SystemRegistryMismatch
+
+Raised when a System's reverse-registry entry does not match its System ID.
+
+```solidity
+error World_SystemRegistryMismatch(address system, ResourceId expectedSystemId, ResourceId actualSystemId);
+```
+
 #### World_FunctionSelectorAlreadyExists
 
 Raised when trying to register a function selector that already exists.
@@ -290,6 +328,20 @@ error World_FunctionSelectorNotFound(bytes4 functionSelector);
 | Name               | Type     | Description                        |
 | ------------------ | -------- | ---------------------------------- |
 | `functionSelector` | `bytes4` | The function selector in question. |
+
+#### World_FunctionSelectorMismatch
+
+Raised when a World function's complete route does not match the expected route.
+
+```solidity
+error World_FunctionSelectorMismatch(
+  bytes4 worldFunctionSelector,
+  ResourceId expectedSystemId,
+  bytes4 expectedSystemFunctionSelector,
+  ResourceId actualSystemId,
+  bytes4 actualSystemFunctionSelector
+);
+```
 
 #### World_DelegationNotFound
 
@@ -397,6 +449,53 @@ event HelloWorld(bytes32 indexed worldVersion);
 | Name           | Type      | Description                        |
 | -------------- | --------- | ---------------------------------- |
 | `worldVersion` | `bytes32` | The protocol version of the World. |
+
+#### WorldFunctionRouteReplaced
+
+Emitted when a World function selector's complete route is replaced.
+
+```solidity
+event WorldFunctionRouteReplaced(
+  bytes4 indexed worldFunctionSelector,
+  ResourceId indexed oldSystemId,
+  ResourceId indexed newSystemId,
+  bytes4 oldSystemFunctionSelector,
+  bytes4 newSystemFunctionSelector
+);
+```
+
+#### WorldFunctionSelectorUnregistered
+
+Emitted when a World function selector is unregistered.
+
+```solidity
+event WorldFunctionSelectorUnregistered(
+  bytes4 indexed worldFunctionSelector,
+  ResourceId indexed systemId,
+  bytes4 systemFunctionSelector
+);
+```
+
+#### WorldSystemReplaced
+
+Emitted when a System is registered or replaced through the compare-and-swap primitive.
+
+```solidity
+event WorldSystemReplaced(
+  ResourceId indexed systemId,
+  address indexed oldSystem,
+  address indexed newSystem,
+  bool publicAccess
+);
+```
+
+#### WorldSystemRetired
+
+Emitted when a System is permanently retired.
+
+```solidity
+event WorldSystemRetired(ResourceId indexed systemId, address indexed system);
+```
 
 ## IRegistrationSystem
 
@@ -553,6 +652,26 @@ function unregisterSystemHook(ResourceId systemId, ISystemHook hookAddress) exte
 function registerSystem(ResourceId systemId, System system, bool publicAccess) external;
 ```
 
+#### replaceSystem
+
+```solidity
+function replaceSystem(
+  ResourceId systemId,
+  address expectedSystem,
+  bool expectedPublicAccess,
+  System newSystem,
+  bool publicAccess
+) external;
+```
+
+#### retireSystem
+
+Permanently retires an active non-core System. Core init System IDs remain stable and can only be replaced.
+
+```solidity
+function retireSystem(ResourceId systemId, address expectedSystem, bool expectedPublicAccess) external;
+```
+
 #### registerFunctionSelector
 
 ```solidity
@@ -572,6 +691,28 @@ function registerRootFunctionSelector(
   string memory worldFunctionSignature,
   string memory systemFunctionSignature
 ) external returns (bytes4 worldFunctionSelector);
+```
+
+#### replaceFunctionRoute
+
+```solidity
+function replaceFunctionRoute(
+  bytes4 worldFunctionSelector,
+  ResourceId expectedSystemId,
+  bytes4 expectedSystemFunctionSelector,
+  ResourceId newSystemId,
+  string memory newSystemFunctionSignature
+) external;
+```
+
+#### unregisterFunctionSelector
+
+```solidity
+function unregisterFunctionSelector(
+  bytes4 worldFunctionSelector,
+  ResourceId expectedSystemId,
+  bytes4 expectedSystemFunctionSelector
+) external;
 ```
 
 #### registerDelegation
