@@ -1,4 +1,4 @@
-import { Hex } from "viem";
+import { Hex, zeroHash } from "viem";
 import { WorldFunction } from "./common";
 
 export type FunctionRoute = {
@@ -10,7 +10,14 @@ export type FunctionRoute = {
 export type FunctionRegistrationPlan = {
   readonly toAdd: readonly WorldFunction[];
   readonly toSkip: readonly WorldFunction[];
+  /** Existing routes whose System ID can be reconciled without changing their function selector. */
+  readonly toReconcile: readonly {
+    readonly func: WorldFunction;
+    readonly expectedRoute: FunctionRoute;
+  }[];
 };
+
+const emptyFunctionSelector = "0x00000000";
 
 function normalizeHex(value: Hex): string {
   return value.toLowerCase();
@@ -24,6 +31,16 @@ function routesMatch(
     normalizeHex(expected.systemId) === normalizeHex(actual.systemId) &&
     normalizeHex(expected.systemFunctionSelector) === normalizeHex(actual.systemFunctionSelector)
   );
+}
+
+function sameHex(a: Hex, b: Hex): boolean {
+  return normalizeHex(a) === normalizeHex(b);
+}
+
+export function isMalformedFunctionRoute(route: FunctionRoute): boolean {
+  const hasSystemId = !sameHex(route.systemId, zeroHash);
+  const hasSystemFunctionSelector = !sameHex(route.systemFunctionSelector, emptyFunctionSelector);
+  return hasSystemId !== hasSystemFunctionSelector;
 }
 
 function formatRoute(route: Pick<FunctionRoute, "systemId" | "systemFunctionSelector">): string {
@@ -62,7 +79,9 @@ function uniqueConfiguredFunctions(functions: readonly WorldFunction[]): readonl
 
 /**
  * Build a write plan from configured functions and a read-only snapshot of registered routes.
- * Existing selectors are immutable here: a non-exact route must be handled by an explicit migration.
+ * An existing selector may be reconciled only when its System function selector is already exact.
+ * This permits correcting a stale System ID with the World's narrow Store write API without
+ * changing which function is dispatched inside the destination System.
  */
 export function planFunctionRegistrations(
   functions: readonly WorldFunction[],
@@ -71,6 +90,7 @@ export function planFunctionRegistrations(
   const routesBySelector = new Map(registeredRoutes.map((route) => [normalizeHex(route.selector), route]));
   const toAdd: WorldFunction[] = [];
   const toSkip: WorldFunction[] = [];
+  const toReconcile: { func: WorldFunction; expectedRoute: FunctionRoute }[] = [];
 
   for (const func of uniqueConfiguredFunctions(functions)) {
     const registered = routesBySelector.get(normalizeHex(func.selector));
@@ -84,26 +104,47 @@ export function planFunctionRegistrations(
       continue;
     }
 
+    if (isMalformedFunctionRoute(registered)) {
+      throw new Error(
+        [
+          `World function ${func.signature} (${func.selector}) has a malformed registered route.`,
+          `Registered: ${formatRoute(registered)}`,
+          "Refusing to infer or overwrite an unknown selector state.",
+        ].join("\n"),
+      );
+    }
+
+    if (sameHex(func.systemFunctionSelector, registered.systemFunctionSelector)) {
+      toReconcile.push({ func, expectedRoute: registered });
+      continue;
+    }
+
     throw new Error(
       [
         `World function ${func.signature} (${func.selector}) is already registered with a different route.`,
         `Configured: ${formatRoute(func)}`,
         `Registered: ${formatRoute(registered)}`,
-        "Refusing to overwrite the selector. Apply an explicit selector migration before deploying this config.",
+        "Refusing to change the System function selector through deployment reconciliation.",
       ].join("\n"),
     );
   }
 
-  return { toAdd, toSkip };
+  return { toAdd, toSkip, toReconcile };
 }
 
 export function assertFunctionPlanApplied(plan: FunctionRegistrationPlan): void {
-  if (plan.toAdd.length === 0) return;
+  if (plan.toAdd.length === 0 && plan.toReconcile.length === 0) return;
 
   throw new Error(
     [
-      "Function route verification failed after deployment. The following configured routes are still missing:",
+      "Function route verification failed after deployment:",
+      ...(plan.toAdd.length > 0 ? ["Missing routes:"] : []),
       ...plan.toAdd.map((func) => `- ${func.signature} (${func.selector}): ${formatRoute(func)}`),
+      ...(plan.toReconcile.length > 0 ? ["Routes still pointing at stale System IDs:"] : []),
+      ...plan.toReconcile.map(
+        ({ func, expectedRoute }) =>
+          `- ${func.signature} (${func.selector}): expected ${formatRoute(func)}, current ${formatRoute(expectedRoute)}`,
+      ),
     ].join("\n"),
   );
 }

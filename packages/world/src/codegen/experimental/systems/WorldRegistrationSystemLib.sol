@@ -69,33 +69,6 @@ library WorldRegistrationSystemLib {
     return CallWrapper(self.toResourceId(), address(0)).registerSystem(systemId, system, publicAccess);
   }
 
-  function replaceSystem(
-    WorldRegistrationSystemType self,
-    ResourceId systemId,
-    address expectedSystem,
-    bool expectedPublicAccess,
-    System newSystem,
-    bool publicAccess
-  ) internal {
-    return
-      CallWrapper(self.toResourceId(), address(0)).replaceSystem(
-        systemId,
-        expectedSystem,
-        expectedPublicAccess,
-        newSystem,
-        publicAccess
-      );
-  }
-
-  function retireSystem(
-    WorldRegistrationSystemType self,
-    ResourceId systemId,
-    address expectedSystem,
-    bool expectedPublicAccess
-  ) internal {
-    return CallWrapper(self.toResourceId(), address(0)).retireSystem(systemId, expectedSystem, expectedPublicAccess);
-  }
-
   function registerFunctionSelector(
     WorldRegistrationSystemType self,
     ResourceId systemId,
@@ -115,38 +88,6 @@ library WorldRegistrationSystemLib {
         systemId,
         worldFunctionSignature,
         systemFunctionSignature
-      );
-  }
-
-  function replaceFunctionRoute(
-    WorldRegistrationSystemType self,
-    bytes4 worldFunctionSelector,
-    ResourceId expectedSystemId,
-    bytes4 expectedSystemFunctionSelector,
-    ResourceId newSystemId,
-    string memory newSystemFunctionSignature
-  ) internal {
-    return
-      CallWrapper(self.toResourceId(), address(0)).replaceFunctionRoute(
-        worldFunctionSelector,
-        expectedSystemId,
-        expectedSystemFunctionSelector,
-        newSystemId,
-        newSystemFunctionSignature
-      );
-  }
-
-  function unregisterFunctionSelector(
-    WorldRegistrationSystemType self,
-    bytes4 worldFunctionSelector,
-    ResourceId expectedSystemId,
-    bytes4 expectedSystemFunctionSelector
-  ) internal {
-    return
-      CallWrapper(self.toResourceId(), address(0)).unregisterFunctionSelector(
-        worldFunctionSelector,
-        expectedSystemId,
-        expectedSystemFunctionSelector
       );
   }
 
@@ -236,44 +177,6 @@ library WorldRegistrationSystemLib {
       : _world().callFrom(self.from, self.systemId, systemCall);
   }
 
-  function replaceSystem(
-    CallWrapper memory self,
-    ResourceId systemId,
-    address expectedSystem,
-    bool expectedPublicAccess,
-    System newSystem,
-    bool publicAccess
-  ) internal {
-    // if the contract calling this function is a root system, it should use `callAsRoot`
-    if (address(_world()) == address(this)) revert WorldRegistrationSystemLib_CallingFromRootSystem();
-
-    bytes memory systemCall = abi.encodeCall(
-      _replaceSystem_ResourceId_address_bool_System_bool.replaceSystem,
-      (systemId, expectedSystem, expectedPublicAccess, newSystem, publicAccess)
-    );
-    self.from == address(0)
-      ? _world().call(self.systemId, systemCall)
-      : _world().callFrom(self.from, self.systemId, systemCall);
-  }
-
-  function retireSystem(
-    CallWrapper memory self,
-    ResourceId systemId,
-    address expectedSystem,
-    bool expectedPublicAccess
-  ) internal {
-    // if the contract calling this function is a root system, it should use `callAsRoot`
-    if (address(_world()) == address(this)) revert WorldRegistrationSystemLib_CallingFromRootSystem();
-
-    bytes memory systemCall = abi.encodeCall(
-      _retireSystem_ResourceId_address_bool.retireSystem,
-      (systemId, expectedSystem, expectedPublicAccess)
-    );
-    self.from == address(0)
-      ? _world().call(self.systemId, systemCall)
-      : _world().callFrom(self.from, self.systemId, systemCall);
-  }
-
   function registerFunctionSelector(
     CallWrapper memory self,
     ResourceId systemId,
@@ -317,44 +220,6 @@ library WorldRegistrationSystemLib {
     if (result.length != 0) {
       return abi.decode(result, (bytes4));
     }
-  }
-
-  function replaceFunctionRoute(
-    CallWrapper memory self,
-    bytes4 worldFunctionSelector,
-    ResourceId expectedSystemId,
-    bytes4 expectedSystemFunctionSelector,
-    ResourceId newSystemId,
-    string memory newSystemFunctionSignature
-  ) internal {
-    // if the contract calling this function is a root system, it should use `callAsRoot`
-    if (address(_world()) == address(this)) revert WorldRegistrationSystemLib_CallingFromRootSystem();
-
-    bytes memory systemCall = abi.encodeCall(
-      _replaceFunctionRoute_bytes4_ResourceId_bytes4_ResourceId_string.replaceFunctionRoute,
-      (worldFunctionSelector, expectedSystemId, expectedSystemFunctionSelector, newSystemId, newSystemFunctionSignature)
-    );
-    self.from == address(0)
-      ? _world().call(self.systemId, systemCall)
-      : _world().callFrom(self.from, self.systemId, systemCall);
-  }
-
-  function unregisterFunctionSelector(
-    CallWrapper memory self,
-    bytes4 worldFunctionSelector,
-    ResourceId expectedSystemId,
-    bytes4 expectedSystemFunctionSelector
-  ) internal {
-    // if the contract calling this function is a root system, it should use `callAsRoot`
-    if (address(_world()) == address(this)) revert WorldRegistrationSystemLib_CallingFromRootSystem();
-
-    bytes memory systemCall = abi.encodeCall(
-      _unregisterFunctionSelector_bytes4_ResourceId_bytes4.unregisterFunctionSelector,
-      (worldFunctionSelector, expectedSystemId, expectedSystemFunctionSelector)
-    );
-    self.from == address(0)
-      ? _world().call(self.systemId, systemCall)
-      : _world().callFrom(self.from, self.systemId, systemCall);
   }
 
   function registerDelegation(
@@ -450,34 +315,6 @@ library WorldRegistrationSystemLib {
     SystemCall.callWithHooksOrRevert(self.from, self.systemId, systemCall, msg.value);
   }
 
-  function replaceSystem(
-    RootCallWrapper memory self,
-    ResourceId systemId,
-    address expectedSystem,
-    bool expectedPublicAccess,
-    System newSystem,
-    bool publicAccess
-  ) internal {
-    bytes memory systemCall = abi.encodeCall(
-      _replaceSystem_ResourceId_address_bool_System_bool.replaceSystem,
-      (systemId, expectedSystem, expectedPublicAccess, newSystem, publicAccess)
-    );
-    SystemCall.callWithHooksOrRevert(self.from, self.systemId, systemCall, msg.value);
-  }
-
-  function retireSystem(
-    RootCallWrapper memory self,
-    ResourceId systemId,
-    address expectedSystem,
-    bool expectedPublicAccess
-  ) internal {
-    bytes memory systemCall = abi.encodeCall(
-      _retireSystem_ResourceId_address_bool.retireSystem,
-      (systemId, expectedSystem, expectedPublicAccess)
-    );
-    SystemCall.callWithHooksOrRevert(self.from, self.systemId, systemCall, msg.value);
-  }
-
   function registerFunctionSelector(
     RootCallWrapper memory self,
     ResourceId systemId,
@@ -511,34 +348,6 @@ library WorldRegistrationSystemLib {
     if (result.length != 0) {
       return abi.decode(result, (bytes4));
     }
-  }
-
-  function replaceFunctionRoute(
-    RootCallWrapper memory self,
-    bytes4 worldFunctionSelector,
-    ResourceId expectedSystemId,
-    bytes4 expectedSystemFunctionSelector,
-    ResourceId newSystemId,
-    string memory newSystemFunctionSignature
-  ) internal {
-    bytes memory systemCall = abi.encodeCall(
-      _replaceFunctionRoute_bytes4_ResourceId_bytes4_ResourceId_string.replaceFunctionRoute,
-      (worldFunctionSelector, expectedSystemId, expectedSystemFunctionSelector, newSystemId, newSystemFunctionSignature)
-    );
-    SystemCall.callWithHooksOrRevert(self.from, self.systemId, systemCall, msg.value);
-  }
-
-  function unregisterFunctionSelector(
-    RootCallWrapper memory self,
-    bytes4 worldFunctionSelector,
-    ResourceId expectedSystemId,
-    bytes4 expectedSystemFunctionSelector
-  ) internal {
-    bytes memory systemCall = abi.encodeCall(
-      _unregisterFunctionSelector_bytes4_ResourceId_bytes4.unregisterFunctionSelector,
-      (worldFunctionSelector, expectedSystemId, expectedSystemFunctionSelector)
-    );
-    SystemCall.callWithHooksOrRevert(self.from, self.systemId, systemCall, msg.value);
   }
 
   function registerDelegation(
@@ -637,20 +446,6 @@ interface _registerSystem_ResourceId_System_bool {
   function registerSystem(ResourceId systemId, System system, bool publicAccess) external;
 }
 
-interface _replaceSystem_ResourceId_address_bool_System_bool {
-  function replaceSystem(
-    ResourceId systemId,
-    address expectedSystem,
-    bool expectedPublicAccess,
-    System newSystem,
-    bool publicAccess
-  ) external;
-}
-
-interface _retireSystem_ResourceId_address_bool {
-  function retireSystem(ResourceId systemId, address expectedSystem, bool expectedPublicAccess) external;
-}
-
 interface _registerFunctionSelector_ResourceId_string {
   function registerFunctionSelector(ResourceId systemId, string memory systemFunctionSignature) external;
 }
@@ -660,24 +455,6 @@ interface _registerRootFunctionSelector_ResourceId_string_string {
     ResourceId systemId,
     string memory worldFunctionSignature,
     string memory systemFunctionSignature
-  ) external;
-}
-
-interface _replaceFunctionRoute_bytes4_ResourceId_bytes4_ResourceId_string {
-  function replaceFunctionRoute(
-    bytes4 worldFunctionSelector,
-    ResourceId expectedSystemId,
-    bytes4 expectedSystemFunctionSelector,
-    ResourceId newSystemId,
-    string memory newSystemFunctionSignature
-  ) external;
-}
-
-interface _unregisterFunctionSelector_bytes4_ResourceId_bytes4 {
-  function unregisterFunctionSelector(
-    bytes4 worldFunctionSelector,
-    ResourceId expectedSystemId,
-    bytes4 expectedSystemFunctionSelector
   ) external;
 }
 

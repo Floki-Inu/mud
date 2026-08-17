@@ -13,13 +13,15 @@ env:
   NODE_OPTIONS: "--max-old-space-size=4096"
 
 jobs:
-  release:
-    name: Build and release World + CLI
+  build:
+    name: Build and validate CLI release
     if: github.repository == 'Floki-Inu/mud'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
     steps:
       - name: Checkout tagged source
         uses: actions/checkout@v4
@@ -44,15 +46,12 @@ jobs:
       - name: Test release packager
         run: pnpm release:test-fork
 
-      - name: Build World, CLI, and their workspace dependencies
+      - name: Build CLI and its workspace dependencies
         shell: bash
         run: pnpm exec turbo run build --filter=@latticexyz/cli... --force
 
-      - name: Test forked World and CLI packages
-        shell: bash
-        run: |
-          pnpm --filter @latticexyz/world test
-          pnpm --filter @latticexyz/cli test
+      - name: Test forked CLI package
+        run: pnpm --filter @latticexyz/cli test
 
       - name: Package and validate release assets
         shell: bash
@@ -63,16 +62,57 @@ jobs:
           --version "${RELEASE_VERSION}"
           --tag "${GITHUB_REF_NAME}"
           --output release-assets
-          --repository "${GITHUB_REPOSITORY}"
+
+      - name: Install and smoke test packaged CLI
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          consumer_dir="${RUNNER_TEMP}/mud-fork-consumer"
+          mkdir -p "${consumer_dir}"
+          cd "${consumer_dir}"
+          npm init --yes
+          pnpm add --save-exact "${GITHUB_WORKSPACE}/release-assets/latticexyz-cli-${RELEASE_VERSION}.tgz"
+          pnpm exec mud --help
+
+      - name: Upload validated release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: fork-release-${{ steps.release.outputs.version }}
+          path: |
+            release-assets/latticexyz-cli-${{ steps.release.outputs.version }}.tgz
+            release-assets/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Publish CLI release
+    needs: build
+    if: github.repository == 'Floki-Inu/mud'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Download validated release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: fork-release-${{ needs.build.outputs.version }}
+          path: release-assets
+
+      - name: Verify downloaded release assets
+        working-directory: release-assets
+        run: sha256sum --check SHA256SUMS
 
       - name: Create GitHub Release
         shell: bash
         env:
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
-            "release-assets/latticexyz-world-${RELEASE_VERSION}.tgz" \
             "release-assets/latticexyz-cli-${RELEASE_VERSION}.tgz" \
             "release-assets/SHA256SUMS" \
             --verify-tag \

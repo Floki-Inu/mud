@@ -90,39 +90,6 @@ describe("defineWorld", () => {
     attest<typeof config, satisfy<World, typeof config>>();
   });
 
-  it("should preserve explicit selector migrations and System retirements", () => {
-    const migration = {
-      worldSelector: "0x12345678",
-      fromSystemId: `0x${"11".repeat(32)}`,
-      fromSystemFunctionSelector: "0x10203040",
-      toSystemId: `0x${"22".repeat(32)}`,
-      toSystemFunctionSelector: "0x90abcdef",
-    } as const;
-    const removal = {
-      worldSelector: "0x87654321",
-      expectedSystemId: migration.fromSystemId,
-      expectedSystemFunctionSelector: migration.fromSystemFunctionSelector,
-    } as const;
-    const retirement = { systemId: migration.fromSystemId } as const;
-    const registrationSystemMigration = {
-      expectedSystem: "0x1111111111111111111111111111111111111111",
-    } as const;
-
-    const config = defineWorld({
-      deploy: {
-        functionRouteMigrations: [migration],
-        functionSelectorRemovals: [removal],
-        systemRetirements: [retirement],
-        registrationSystemMigration,
-      },
-    });
-
-    attest(config.deploy.functionRouteMigrations).equals([migration]);
-    attest(config.deploy.functionSelectorRemovals).equals([removal]);
-    attest(config.deploy.systemRetirements).equals([retirement]);
-    attest(config.deploy.registrationSystemMigration).equals(registrationSystemMigration);
-  });
-
   it("should only allow for single namespace or multiple namespaces, not both", () => {
     attest(() =>
       defineWorld({
@@ -233,10 +200,6 @@ describe("defineWorld", () => {
         deploysDirectory: "./deploys",
         worldsFile: "./worlds.json",
         upgradeableWorldImplementation: false,
-        functionRouteMigrations: [],
-        functionSelectorRemovals: [],
-        systemRetirements: [],
-        registrationSystemMigration: undefined as never,
       },
       modules: [],
     }).type.toString.snap(`{
@@ -337,10 +300,6 @@ describe("defineWorld", () => {
     readonly deploysDirectory: "./deploys"
     readonly worldsFile: "./worlds.json"
     readonly upgradeableWorldImplementation: false
-    readonly functionRouteMigrations: readonly []
-    readonly functionSelectorRemovals: readonly []
-    readonly systemRetirements: readonly []
-    readonly registrationSystemMigration: undefined
   }
 }`);
   });
@@ -428,10 +387,6 @@ describe("defineWorld", () => {
         deploysDirectory: "./deploys",
         worldsFile: "./worlds.json",
         upgradeableWorldImplementation: false,
-        functionRouteMigrations: [],
-        functionSelectorRemovals: [],
-        systemRetirements: [],
-        registrationSystemMigration: undefined as never,
       },
       modules: [],
     }).type.toString.snap(`{
@@ -532,10 +487,6 @@ describe("defineWorld", () => {
     readonly deploysDirectory: "./deploys"
     readonly worldsFile: "./worlds.json"
     readonly upgradeableWorldImplementation: false
-    readonly functionRouteMigrations: readonly []
-    readonly functionSelectorRemovals: readonly []
-    readonly systemRetirements: readonly []
-    readonly registrationSystemMigration: undefined
   }
 }`);
   });

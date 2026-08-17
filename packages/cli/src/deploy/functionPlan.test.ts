@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { Hex } from "viem";
+import { Hex, toFunctionSelector, zeroHash } from "viem";
+import { resourceToHex } from "@latticexyz/common";
 import { WorldFunction } from "./common";
 import { assertFunctionPlanApplied, planFunctionRegistrations } from "./functionPlan";
 
@@ -21,7 +22,7 @@ describe("planFunctionRegistrations", () => {
   it("adds missing routes", () => {
     const func = worldFunction();
 
-    expect(planFunctionRegistrations([func], [])).toEqual({ toAdd: [func], toSkip: [] });
+    expect(planFunctionRegistrations([func], [])).toEqual({ toAdd: [func], toSkip: [], toReconcile: [] });
   });
 
   it("skips routes only when the complete tuple matches", () => {
@@ -38,30 +39,22 @@ describe("planFunctionRegistrations", () => {
           },
         ],
       ),
-    ).toEqual({ toAdd: [], toSkip: [func] });
+    ).toEqual({ toAdd: [], toSkip: [func], toReconcile: [] });
   });
 
-  it("rejects a selector registered to another system", () => {
+  it("reconciles a selector registered to another System when the System function selector is exact", () => {
     const func = worldFunction();
+    const expectedRoute = {
+      selector: func.selector,
+      systemId: sourceSystemId,
+      systemFunctionSelector: func.systemFunctionSelector,
+    };
 
-    expect(() =>
-      planFunctionRegistrations(
-        [func],
-        [
-          {
-            selector: func.selector,
-            systemId: sourceSystemId,
-            systemFunctionSelector: func.systemFunctionSelector,
-          },
-        ],
-      ),
-    ).toThrowError(
-      [
-        `World function ${func.signature} (${func.selector}) is already registered with a different route.`,
-        `Configured: systemId=${targetSystemId}, systemFunctionSelector=${func.systemFunctionSelector}`,
-        `Registered: systemId=${sourceSystemId}, systemFunctionSelector=${func.systemFunctionSelector}`,
-      ].join("\n"),
-    );
+    expect(planFunctionRegistrations([func], [expectedRoute])).toEqual({
+      toAdd: [],
+      toSkip: [],
+      toReconcile: [{ func, expectedRoute }],
+    });
   });
 
   it("rejects a selector registered to another system function", () => {
@@ -81,6 +74,46 @@ describe("planFunctionRegistrations", () => {
     ).toThrowError(`Registered: systemId=${targetSystemId}, systemFunctionSelector=0xaaaaaaaa`);
   });
 
+  it("rejects malformed partial routes instead of treating them as reconcilable", () => {
+    const func = worldFunction();
+
+    expect(() =>
+      planFunctionRegistrations(
+        [func],
+        [{ selector: func.selector, systemId: zeroHash, systemFunctionSelector: func.systemFunctionSelector }],
+      ),
+    ).toThrowError("has a malformed registered route");
+  });
+
+  it("plans the two real PlayerStash selector repairs", () => {
+    const legacySystemId = resourceToHex({ type: "system", namespace: "valhalla", name: "PlayerStashSyste" });
+    const desiredSystemId = resourceToHex({ type: "system", namespace: "valhalla", name: "p_stash" });
+    const systemSignatures = [
+      "exchangeItems(uint64[],uint64[],uint64[],uint64[])",
+      "exchangeAmulets(uint64[],uint64[])",
+    ];
+    const functions = systemSignatures.map(
+      (systemFunctionSignature): WorldFunction => ({
+        signature: `valhalla__${systemFunctionSignature}`,
+        selector: toFunctionSelector(`valhalla__${systemFunctionSignature}`),
+        systemId: desiredSystemId,
+        systemFunctionSignature,
+        systemFunctionSelector: toFunctionSelector(systemFunctionSignature),
+      }),
+    );
+    const routes = functions.map((func) => ({
+      selector: func.selector,
+      systemId: legacySystemId,
+      systemFunctionSelector: func.systemFunctionSelector,
+    }));
+
+    expect(planFunctionRegistrations(functions, routes)).toEqual({
+      toAdd: [],
+      toSkip: [],
+      toReconcile: functions.map((func, index) => ({ func, expectedRoute: routes[index] })),
+    });
+  });
+
   it("rejects conflicting configured functions", () => {
     const first = worldFunction();
     const second = worldFunction({
@@ -97,7 +130,7 @@ describe("planFunctionRegistrations", () => {
   it("deduplicates exact configured functions", () => {
     const func = worldFunction();
 
-    expect(planFunctionRegistrations([func, func], [])).toEqual({ toAdd: [func], toSkip: [] });
+    expect(planFunctionRegistrations([func, func], [])).toEqual({ toAdd: [func], toSkip: [], toReconcile: [] });
   });
 });
 
@@ -105,8 +138,21 @@ describe("assertFunctionPlanApplied", () => {
   it("rejects routes that remain missing", () => {
     const func = worldFunction();
 
-    expect(() => assertFunctionPlanApplied({ toAdd: [func], toSkip: [] })).toThrowError(
+    expect(() => assertFunctionPlanApplied({ toAdd: [func], toSkip: [], toReconcile: [] })).toThrowError(
       `Function route verification failed after deployment`,
     );
+  });
+
+  it("rejects routes that still need reconciliation", () => {
+    const func = worldFunction();
+    const expectedRoute = {
+      selector: func.selector,
+      systemId: sourceSystemId,
+      systemFunctionSelector: func.systemFunctionSelector,
+    };
+
+    expect(() =>
+      assertFunctionPlanApplied({ toAdd: [], toSkip: [], toReconcile: [{ func, expectedRoute }] }),
+    ).toThrowError("Routes still pointing at stale System IDs");
   });
 });

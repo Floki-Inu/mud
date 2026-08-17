@@ -21,16 +21,6 @@ interface IWorldRegistrationSystem {
 
   function registerSystem(ResourceId systemId, System system, bool publicAccess) external;
 
-  function replaceSystem(
-    ResourceId systemId,
-    address expectedSystem,
-    bool expectedPublicAccess,
-    System newSystem,
-    bool publicAccess
-  ) external;
-
-  function retireSystem(ResourceId systemId, address expectedSystem, bool expectedPublicAccess) external;
-
   function registerFunctionSelector(
     ResourceId systemId,
     string memory systemFunctionSignature
@@ -41,20 +31,6 @@ interface IWorldRegistrationSystem {
     string memory worldFunctionSignature,
     string memory systemFunctionSignature
   ) external returns (bytes4 worldFunctionSelector);
-
-  function replaceFunctionRoute(
-    bytes4 worldFunctionSelector,
-    ResourceId expectedSystemId,
-    bytes4 expectedSystemFunctionSelector,
-    ResourceId newSystemId,
-    string memory newSystemFunctionSignature
-  ) external;
-
-  function unregisterFunctionSelector(
-    bytes4 worldFunctionSelector,
-    ResourceId expectedSystemId,
-    bytes4 expectedSystemFunctionSelector
-  ) external;
 
   function registerDelegation(address delegatee, ResourceId delegationControlId, bytes memory initCallData) external;
 

@@ -1,6 +1,5 @@
 import type { Hex } from "viem";
 import { zeroHash } from "viem";
-import { getFunctions } from "@latticexyz/store-sync/world";
 import worldConfig from "@latticexyz/world/mud.config";
 import type { CommonDeployOptions } from "./common";
 import type { FunctionRoute } from "./functionPlan";
@@ -47,48 +46,4 @@ export async function getFunctionRoutes({
   );
 
   return routes.filter((route) => !isEmptyFunctionRoute(route));
-}
-
-/**
- * Enumerate every selector row from Store events/indexer, then re-read every tuple
- * directly at the deployment snapshot block. Explicit selectors are always included
- * so stale or incomplete indexes cannot make a declared migration look unregistered.
- */
-export function getFunctionDiscoveryOptions({
-  client,
-  worldDeploy,
-  indexerUrl,
-  chainId,
-  authoritative,
-}: CommonDeployOptions & { readonly authoritative: boolean }) {
-  const rpcOptions = {
-    client,
-    worldAddress: worldDeploy.address,
-    fromBlock: worldDeploy.deployBlock,
-    toBlock: worldDeploy.stateBlock,
-  };
-  return authoritative ? rpcOptions : { ...rpcOptions, indexerUrl, chainId };
-}
-
-export async function getAllFunctionRoutes({
-  client,
-  worldDeploy,
-  indexerUrl,
-  chainId,
-  additionalSelectors = [],
-  authoritative = false,
-}: CommonDeployOptions & {
-  readonly additionalSelectors?: readonly Hex[];
-  /** Force exhaustive RPC log enumeration at the pinned state block. */
-  readonly authoritative?: boolean;
-}): Promise<readonly FunctionRoute[]> {
-  const discovered = await getFunctions(
-    getFunctionDiscoveryOptions({ client, worldDeploy, indexerUrl, chainId, authoritative }),
-  );
-
-  return getFunctionRoutes({
-    client,
-    worldDeploy,
-    selectors: [...discovered.map((func) => func.selector), ...additionalSelectors],
-  });
 }

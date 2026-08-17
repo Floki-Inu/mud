@@ -3,33 +3,24 @@ import { describe, it } from "node:test";
 
 import {
   baseVersion,
+  forkRepository,
   packageTarballName,
   parseArguments,
   stageManifest,
   validateStagedManifest,
-  worldReleaseAssetUrl,
 } from "./package-fork-release.mjs";
 
 const version = "2.2.24-floki.1";
 const tag = `v${version}`;
-const repository = "Floki-Inu/mud";
-const worldAssetUrl =
-  "https://github.com/Floki-Inu/mud/releases/download/v2.2.24-floki.1/latticexyz-world-2.2.24-floki.1.tgz";
 
 describe("fork release packaging", () => {
   it("parses and validates the required release arguments", () => {
-    assert.deepEqual(
-      parseArguments(["--", "--version", version, "--tag", tag, "--output", "release"], {
-        GITHUB_REPOSITORY: repository,
-      }),
-      {
-        help: false,
-        version,
-        tag,
-        output: new URL("../release", import.meta.url).pathname,
-        repository,
-      },
-    );
+    assert.deepEqual(parseArguments(["--", "--version", version, "--tag", tag, "--output", "release"]), {
+      help: false,
+      version,
+      tag,
+      output: new URL("../release", import.meta.url).pathname,
+    });
     assert.throws(() => parseArguments(["--version", "2.2.24", "--tag", "v2.2.24", "--output", "release"]), /-floki\./);
     assert.throws(
       () => parseArguments(["--version", version, "--tag", "refs/tags/unsafe", "--output", "release"]),
@@ -41,16 +32,20 @@ describe("fork release packaging", () => {
     );
   });
 
-  it("uses stable package filenames and a tag-specific World URL", () => {
-    assert.equal(packageTarballName("@latticexyz/world", version), `latticexyz-world-${version}.tgz`);
-    assert.equal(worldReleaseAssetUrl({ repository, tag, version }), worldAssetUrl);
+  it("uses a stable CLI package filename", () => {
+    assert.equal(packageTarballName("@latticexyz/cli", version), `latticexyz-cli-${version}.tgz`);
   });
 
-  it("stages only World as a fork dependency and pins every other internal dependency", () => {
+  it("pins every internal dependency, including World, to the official base version", () => {
     const staged = stageManifest({
       manifest: {
         name: "@latticexyz/cli",
         version: baseVersion,
+        repository: {
+          type: "git",
+          url: "https://github.com/latticexyz/mud.git",
+          directory: "packages/cli",
+        },
         dependencies: {
           "@latticexyz/common": "workspace:*",
           "@latticexyz/world": "workspace:*",
@@ -62,11 +57,11 @@ describe("fork release packaging", () => {
       },
       packageName: "@latticexyz/cli",
       version,
-      worldAssetUrl,
     });
 
     assert.equal(staged.version, version);
-    assert.equal(staged.dependencies["@latticexyz/world"], worldAssetUrl);
+    assert.deepEqual(staged.repository, forkRepository);
+    assert.equal(staged.dependencies["@latticexyz/world"], baseVersion);
     assert.equal(staged.dependencies["@latticexyz/common"], baseVersion);
     assert.equal(staged.devDependencies["@latticexyz/abi-ts"], baseVersion);
     assert.equal(staged.dependencies.viem, "2.35.1");
@@ -76,7 +71,6 @@ describe("fork release packaging", () => {
         manifest: staged,
         packageName: "@latticexyz/cli",
         version,
-        worldAssetUrl,
       }),
     );
   });
@@ -85,26 +79,58 @@ describe("fork release packaging", () => {
     assert.throws(
       () =>
         stageManifest({
-          manifest: { name: "@latticexyz/world", version: "2.2.22" },
-          packageName: "@latticexyz/world",
+          manifest: { name: "@latticexyz/cli", version: "2.2.22" },
+          packageName: "@latticexyz/cli",
           version,
-          worldAssetUrl,
         }),
-      /Expected @latticexyz\/world raw package version 2\.2\.23/,
+      /Expected @latticexyz\/cli raw package version 2\.2\.23/,
     );
     assert.throws(
       () =>
         validateStagedManifest({
           manifest: {
-            name: "@latticexyz/world",
+            name: "@latticexyz/cli",
             version,
-            dependencies: { "@latticexyz/store": "workspace:*" },
+            dependencies: {
+              "@latticexyz/store": "workspace:*",
+              "@latticexyz/world": baseVersion,
+            },
           },
-          packageName: "@latticexyz/world",
+          packageName: "@latticexyz/cli",
           version,
-          worldAssetUrl,
         }),
       /still uses a workspace dependency/,
+    );
+    assert.throws(
+      () =>
+        validateStagedManifest({
+          manifest: {
+            name: "@latticexyz/cli",
+            version,
+            dependencies: { "@latticexyz/world": version },
+          },
+          packageName: "@latticexyz/cli",
+          version,
+        }),
+      /@latticexyz\/world must be exactly 2\.2\.23/,
+    );
+    assert.throws(
+      () =>
+        validateStagedManifest({
+          manifest: {
+            name: "@latticexyz/cli",
+            version,
+            repository: {
+              type: "git",
+              url: "https://github.com/latticexyz/mud.git",
+              directory: "packages/cli",
+            },
+            dependencies: { "@latticexyz/world": baseVersion },
+          },
+          packageName: "@latticexyz/cli",
+          version,
+        }),
+      /repository must be https:\/\/github\.com\/Floki-Inu\/mud\.git/,
     );
   });
 });

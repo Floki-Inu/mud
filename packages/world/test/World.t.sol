@@ -223,7 +223,7 @@ contract WorldTest is Test, GasReporter {
 
     // Should have registered the core system function selectors
     RegistrationSystem registrationSystem = RegistrationSystem(Systems.getSystem(REGISTRATION_SYSTEM_ID));
-    bytes4[26] memory funcSelectors = [
+    bytes4[22] memory funcSelectors = [
       // --- AccessManagementSystem ---
       AccessManagementSystem.grantAccess.selector,
       AccessManagementSystem.revokeAccess.selector,
@@ -246,12 +246,8 @@ contract WorldTest is Test, GasReporter {
       registrationSystem.registerSystemHook.selector,
       registrationSystem.unregisterSystemHook.selector,
       registrationSystem.registerSystem.selector,
-      registrationSystem.replaceSystem.selector,
-      registrationSystem.retireSystem.selector,
       registrationSystem.registerFunctionSelector.selector,
       registrationSystem.registerRootFunctionSelector.selector,
-      registrationSystem.replaceFunctionRoute.selector,
-      registrationSystem.unregisterFunctionSelector.selector,
       registrationSystem.registerDelegation.selector,
       registrationSystem.unregisterDelegation.selector,
       registrationSystem.registerNamespaceDelegation.selector,

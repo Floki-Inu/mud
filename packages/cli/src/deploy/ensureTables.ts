@@ -1,4 +1,4 @@
-import { encodeFunctionData, type Hex } from "viem";
+import { Hex } from "viem";
 import { resourceToLabel, writeContract } from "@latticexyz/common";
 import { CommonDeployOptions, WorldDeploy, worldAbi } from "./common";
 import {
@@ -14,46 +14,17 @@ import { getTables } from "./getTables";
 import pRetry from "p-retry";
 import { Table } from "@latticexyz/config";
 import { isDefined } from "@latticexyz/common/utils";
-import { nativeRegistrationSystemAbi, registrationSystemId, type DirectSystemCall } from "./ensureFunctionMigrations";
 
-export function encodeTableRegistrationCall({
-  tableId,
-  fieldLayout,
-  keySchema,
-  valueSchema,
-  keyNames,
-  fieldNames,
-}: {
-  readonly tableId: Hex;
-  readonly fieldLayout: Hex;
-  readonly keySchema: Hex;
-  readonly valueSchema: Hex;
-  readonly keyNames: readonly string[];
-  readonly fieldNames: readonly string[];
-}): DirectSystemCall {
-  return {
-    systemId: registrationSystemId,
-    callData: encodeFunctionData({
-      abi: nativeRegistrationSystemAbi,
-      functionName: "registerTable",
-      args: [tableId, fieldLayout, keySchema, valueSchema, [...keyNames], [...fieldNames]],
-    }),
-  };
-}
-
-export type TableRegistrationPlan = {
-  readonly missingTables: readonly Table[];
-};
-
-/** Read and validate immutable table schemas before any core bootstrap/deployment writes. */
-export async function getTablePlan({
+export async function ensureTables({
   client,
   worldDeploy,
   tables,
+  indexerUrl,
+  chainId,
 }: CommonDeployOptions & {
   readonly worldDeploy: WorldDeploy;
   readonly tables: readonly Table[];
-}): Promise<TableRegistrationPlan> {
+}): Promise<readonly Hex[]> {
   const configTables = new Map(
     tables.map((table) => {
       const keySchema = getSchemaTypes(getKeySchema(table));
@@ -73,10 +44,7 @@ export async function getTablePlan({
     }),
   );
 
-  // This check gates a potentially irreversible core bootstrap. Enumerate from
-  // authoritative RPC logs instead of trusting an indexer that may omit a live
-  // immutable table and defer its schema conflict until after bootstrap.
-  const worldTables = await getTables({ client, worldDeploy });
+  const worldTables = await getTables({ client, worldDeploy, indexerUrl, chainId });
   const existingTables = worldTables.filter(({ tableId }) => configTables.has(tableId));
   if (existingTables.length) {
     debug("existing tables:", existingTables.map(resourceToLabel).join(", "));
@@ -107,39 +75,28 @@ export async function getTablePlan({
 
   const existingTableIds = new Set(existingTables.map(({ tableId }) => tableId));
   const missingTables = tables.filter((table) => !existingTableIds.has(table.tableId));
-  return { missingTables };
-}
-
-export async function ensureTables({
-  client,
-  worldDeploy,
-  plan,
-}: Pick<CommonDeployOptions, "client" | "worldDeploy"> & {
-  readonly plan: TableRegistrationPlan;
-}): Promise<readonly Hex[]> {
-  const { missingTables } = plan;
   if (missingTables.length) {
     debug("registering tables:", missingTables.map(resourceToLabel).join(", "));
     return await Promise.all(
       missingTables.map((table) => {
         const keySchema = getSchemaTypes(getKeySchema(table));
         const valueSchema = getSchemaTypes(getValueSchema(table));
-        const call = encodeTableRegistrationCall({
-          tableId: table.tableId,
-          fieldLayout: valueSchemaToFieldLayoutHex(valueSchema),
-          keySchema: keySchemaToHex(keySchema),
-          valueSchema: valueSchemaToHex(valueSchema),
-          keyNames: Object.keys(keySchema),
-          fieldNames: Object.keys(valueSchema),
-        });
         return pRetry(
           () =>
             writeContract(client, {
               chain: client.chain ?? null,
               address: worldDeploy.address,
               abi: worldAbi,
-              functionName: "call",
-              args: [call.systemId, call.callData],
+              // TODO: replace with batchCall (https://github.com/latticexyz/mud/issues/1645)
+              functionName: "registerTable",
+              args: [
+                table.tableId,
+                valueSchemaToFieldLayoutHex(valueSchema),
+                keySchemaToHex(keySchema),
+                valueSchemaToHex(valueSchema),
+                Object.keys(keySchema),
+                Object.keys(valueSchema),
+              ],
             }),
           {
             retries: 3,

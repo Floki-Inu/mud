@@ -18,41 +18,24 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const baseVersion = "2.2.23";
-export const defaultRepository = "Floki-Inu/mud";
+export const forkRepository = {
+  type: "git",
+  url: "https://github.com/Floki-Inu/mud.git",
+  directory: "packages/cli",
+};
 
 const dependencySections = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
 const packageDefinitions = [
-  {
-    name: "@latticexyz/world",
-    sourceDirectory: "packages/world",
-    requiredFiles: [
-      "dist/index.js",
-      "dist/internal.js",
-      "dist/mud.config.js",
-      "dist/node.js",
-      "out/IBaseWorld.sol/IBaseWorld.abi.json",
-      "out/World.sol/World.json",
-      "src/World.sol",
-      "test/MudTest.t.sol",
-    ],
-  },
   {
     name: "@latticexyz/cli",
     sourceDirectory: "packages/cli",
     requiredFiles: ["bin/mud.js", "dist/index.js", "dist/mud.js", "dist/version.js"],
   },
 ];
-const lifecycleFunctions = [
-  { name: "replaceFunctionRoute", inputs: ["bytes4", "bytes32", "bytes4", "bytes32", "string"] },
-  { name: "unregisterFunctionSelector", inputs: ["bytes4", "bytes32", "bytes4"] },
-  { name: "retireSystem", inputs: ["bytes32", "address", "bool"] },
-  { name: "replaceSystem", inputs: ["bytes32", "address", "bool", "address", "bool"] },
-];
 
 const semverPattern =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const safeTagPattern = /^[0-9A-Za-z][0-9A-Za-z._-]*$/;
-const repositoryPattern = /^[0-9A-Za-z_.-]+\/[0-9A-Za-z_.-]+$/;
 
 function compareStrings(left, right) {
   return left < right ? -1 : left > right ? 1 : 0;
@@ -66,15 +49,13 @@ Options:
   --version      Fork package version, for example 2.2.24-floki.1
   --tag          GitHub Release tag; must equal v<version>
   --output       New or existing output directory (target assets must not exist)
-  --repository   GitHub owner/repository used in the CLI's World tarball URL
-                 (default: $GITHUB_REPOSITORY or ${defaultRepository})
   --help         Show this help
 `;
 }
 
-export function parseArguments(argv, environment = process.env) {
+export function parseArguments(argv) {
   const values = {};
-  const allowed = new Set(["version", "tag", "output", "repository"]);
+  const allowed = new Set(["version", "tag", "output"]);
 
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
@@ -98,7 +79,6 @@ export function parseArguments(argv, environment = process.env) {
     if (values[required] == null) throw new Error(`Missing required option: --${required}`);
   }
 
-  const repository = values.repository ?? environment.GITHUB_REPOSITORY ?? defaultRepository;
   if (!semverPattern.test(values.version)) throw new Error(`Invalid semantic version: ${values.version}`);
   if (!values.version.includes("-floki.")) {
     throw new Error(`Fork version must include the "-floki." prerelease identifier: ${values.version}`);
@@ -107,14 +87,11 @@ export function parseArguments(argv, environment = process.env) {
   if (values.tag !== `v${values.version}`) {
     throw new Error(`GitHub Release tag must be exactly v${values.version}; received ${values.tag}.`);
   }
-  if (!repositoryPattern.test(repository)) throw new Error(`Invalid GitHub repository: ${repository}`);
-
   return {
     help: false,
     version: values.version,
     tag: values.tag,
     output: resolve(values.output),
-    repository,
   };
 }
 
@@ -122,12 +99,7 @@ export function packageTarballName(packageName, version) {
   return `${packageName.replace(/^@/, "").replaceAll("/", "-")}-${version}.tgz`;
 }
 
-export function worldReleaseAssetUrl({ repository, tag, version }) {
-  const filename = packageTarballName("@latticexyz/world", version);
-  return `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}/${filename}`;
-}
-
-export function stageManifest({ manifest, packageName, version, worldAssetUrl }) {
+export function stageManifest({ manifest, packageName, version }) {
   if (manifest.name !== packageName) {
     throw new Error(`Expected raw package ${packageName}, received ${String(manifest.name)}.`);
   }
@@ -140,12 +112,12 @@ export function stageManifest({ manifest, packageName, version, worldAssetUrl })
 
   const staged = structuredClone(manifest);
   staged.version = version;
+  staged.repository = structuredClone(forkRepository);
   for (const section of dependencySections) {
     if (staged[section] == null) continue;
     for (const dependencyName of Object.keys(staged[section])) {
       if (!dependencyName.startsWith("@latticexyz/")) continue;
-      staged[section][dependencyName] =
-        packageName === "@latticexyz/cli" && dependencyName === "@latticexyz/world" ? worldAssetUrl : baseVersion;
+      staged[section][dependencyName] = baseVersion;
     }
     staged[section] = Object.fromEntries(
       Object.entries(staged[section]).sort(([left], [right]) => compareStrings(left, right)),
@@ -213,19 +185,6 @@ function assertFile(path, label) {
   if (!existsSync(path) || !statSync(path).isFile()) throw new Error(`Missing ${label}: ${path}`);
 }
 
-function validateLifecycleAbi(packageRoot) {
-  const abi = readJson(join(packageRoot, "out/IBaseWorld.sol/IBaseWorld.abi.json"));
-  for (const expected of lifecycleFunctions) {
-    const abiFunction = abi.find((item) => item.type === "function" && item.name === expected.name);
-    const inputs = abiFunction?.inputs?.map((input) => input.type);
-    if (abiFunction?.stateMutability !== "nonpayable" || JSON.stringify(inputs) !== JSON.stringify(expected.inputs)) {
-      throw new Error(
-        `World ABI is missing ${expected.name}(${expected.inputs.join(",")}) with nonpayable mutability.`,
-      );
-    }
-  }
-}
-
 function readCliRuntimePackageInfo(packageRoot) {
   const moduleUrl = pathToFileURL(join(packageRoot, "dist/version.js")).href;
   const output = run(process.execPath, [
@@ -240,7 +199,7 @@ function readCliRuntimePackageInfo(packageRoot) {
   }
 }
 
-export function validateStagedManifest({ manifest, packageName, version, worldAssetUrl }) {
+export function validateStagedManifest({ manifest, packageName, version }) {
   if (manifest.name !== packageName) throw new Error(`Unexpected package name: ${String(manifest.name)}`);
   if (manifest.version !== version) {
     throw new Error(`${packageName} has version ${String(manifest.version)} instead of ${version}.`);
@@ -252,11 +211,9 @@ export function validateStagedManifest({ manifest, packageName, version, worldAs
         throw new Error(`${packageName} ${section}.${dependencyName} still uses a workspace dependency.`);
       }
       if (!dependencyName.startsWith("@latticexyz/")) continue;
-      const expected =
-        packageName === "@latticexyz/cli" && dependencyName === "@latticexyz/world" ? worldAssetUrl : baseVersion;
-      if (dependencyVersion !== expected) {
+      if (dependencyVersion !== baseVersion) {
         throw new Error(
-          `${packageName} ${section}.${dependencyName} must be exactly ${expected}, received ${String(
+          `${packageName} ${section}.${dependencyName} must be exactly ${baseVersion}, received ${String(
             dependencyVersion,
           )}.`,
         );
@@ -264,23 +221,29 @@ export function validateStagedManifest({ manifest, packageName, version, worldAs
     }
   }
 
-  if (packageName === "@latticexyz/cli" && manifest.dependencies?.["@latticexyz/world"] !== worldAssetUrl) {
-    throw new Error("The CLI package must depend on the tag-specific World release asset URL.");
+  if (packageName === "@latticexyz/cli" && manifest.dependencies?.["@latticexyz/world"] !== baseVersion) {
+    throw new Error(`The CLI package must depend on official @latticexyz/world ${baseVersion}.`);
+  }
+  if (
+    packageName === "@latticexyz/cli" &&
+    (manifest.repository?.type !== forkRepository.type ||
+      manifest.repository?.url !== forkRepository.url ||
+      manifest.repository?.directory !== forkRepository.directory)
+  ) {
+    throw new Error(`The CLI package repository must be ${forkRepository.url}.`);
   }
 }
 
-function validateArchive({ archive, definition, version, worldAssetUrl, verificationRoot }) {
+function validateArchive({ archive, definition, version, verificationRoot }) {
   const packageRoot = extractArchive(archive, join(verificationRoot, definition.name.replaceAll("/", "-")));
   const manifest = readJson(join(packageRoot, "package.json"));
-  validateStagedManifest({ manifest, packageName: definition.name, version, worldAssetUrl });
+  validateStagedManifest({ manifest, packageName: definition.name, version });
 
   for (const relativePath of definition.requiredFiles) {
     assertFile(join(packageRoot, relativePath), `${definition.name} package content ${relativePath}`);
   }
 
-  if (definition.name === "@latticexyz/world") {
-    validateLifecycleAbi(packageRoot);
-  } else if (definition.name === "@latticexyz/cli") {
+  if (definition.name === "@latticexyz/cli") {
     if (manifest.bin?.mud !== "./bin/mud.js") throw new Error("The CLI manifest does not expose ./bin/mud.js.");
     const executable = join(packageRoot, "bin/mud.js");
     if ((statSync(executable).mode & 0o111) === 0) throw new Error("The packaged mud executable has no execute bit.");
@@ -351,7 +314,6 @@ export function packageForkRelease(options) {
     const stagedRoot = join(temporaryRoot, "staged");
     const repackedRoot = join(temporaryRoot, "repacked");
     const verificationRoot = join(temporaryRoot, "verified");
-    const worldAssetUrl = worldReleaseAssetUrl(options);
     const archives = [];
 
     for (const definition of packageDefinitions) {
@@ -362,7 +324,6 @@ export function packageForkRelease(options) {
         manifest: readJson(manifestPath),
         packageName: definition.name,
         version: options.version,
-        worldAssetUrl,
       });
       writeJson(manifestPath, manifest);
 
@@ -375,14 +336,13 @@ export function packageForkRelease(options) {
         archive,
         definition,
         version: options.version,
-        worldAssetUrl,
         verificationRoot,
       });
       archives.push(archive);
     }
 
     const checksums = copyReleaseAssets({ archives, output: options.output });
-    return { archives: archives.map((archive) => join(options.output, basename(archive))), checksums, worldAssetUrl };
+    return { archives: archives.map((archive) => join(options.output, basename(archive))), checksums };
   } finally {
     rmSync(temporaryRoot, { recursive: true, force: true });
   }
@@ -395,7 +355,6 @@ function main() {
     return;
   }
   const result = packageForkRelease(options);
-  process.stdout.write(`World dependency URL: ${result.worldAssetUrl}\n`);
   for (const { digest, filename } of result.checksums) process.stdout.write(`${digest}  ${filename}\n`);
   process.stdout.write(`Wrote ${result.archives.length} packages and SHA256SUMS to ${options.output}\n`);
 }

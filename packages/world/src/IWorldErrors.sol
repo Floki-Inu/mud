@@ -56,44 +56,6 @@ interface IWorldErrors {
   error World_SystemAlreadyExists(address system);
 
   /**
-   * @notice Raised when trying to register a system at a permanently retired system ID.
-   * @param systemId The retired system ID.
-   * @param systemIdString The string representation of the retired system ID.
-   */
-  error World_SystemAlreadyRetired(ResourceId systemId, string systemIdString);
-
-  /**
-   * @notice Raised when trying to permanently retire a protected core system.
-   * @param systemId The protected system ID.
-   * @param systemIdString The string representation of the protected system ID.
-   */
-  error World_SystemCannotBeRetired(ResourceId systemId, string systemIdString);
-
-  /**
-   * @notice Raised when the current system state does not match the expected system state.
-   * @param systemId The system ID being checked.
-   * @param expectedSystem The expected system address.
-   * @param expectedPublicAccess The expected public access flag.
-   * @param actualSystem The current system address.
-   * @param actualPublicAccess The current public access flag.
-   */
-  error World_SystemStateMismatch(
-    ResourceId systemId,
-    address expectedSystem,
-    bool expectedPublicAccess,
-    address actualSystem,
-    bool actualPublicAccess
-  );
-
-  /**
-   * @notice Raised when a system's reverse registry entry does not match its system ID.
-   * @param system The system address being checked.
-   * @param expectedSystemId The system ID expected in the reverse registry.
-   * @param actualSystemId The current system ID in the reverse registry.
-   */
-  error World_SystemRegistryMismatch(address system, ResourceId expectedSystemId, ResourceId actualSystemId);
-
-  /**
    * @notice Raised when trying to register a function selector that already exists.
    * @param functionSelector The function selector in question.
    */
@@ -104,22 +66,6 @@ interface IWorldErrors {
    * @param functionSelector The function selector in question.
    */
   error World_FunctionSelectorNotFound(bytes4 functionSelector);
-
-  /**
-   * @notice Raised when a function selector route does not match the expected route.
-   * @param worldFunctionSelector The World function selector being checked.
-   * @param expectedSystemId The expected system ID.
-   * @param expectedSystemFunctionSelector The expected system function selector.
-   * @param actualSystemId The current system ID.
-   * @param actualSystemFunctionSelector The current system function selector.
-   */
-  error World_FunctionSelectorMismatch(
-    bytes4 worldFunctionSelector,
-    ResourceId expectedSystemId,
-    bytes4 expectedSystemFunctionSelector,
-    ResourceId actualSystemId,
-    bytes4 actualSystemFunctionSelector
-  );
 
   /**
    * @notice Raised when the specified delegation is not found.

@@ -164,18 +164,6 @@ The following options are available in both single- and multiple-namespace modes
       <Param name="postDeployScript">Script name to execute after the deployment is complete. Defaults to `"PostDeploy"`.</Param>
       <Param name="worldsFile">JSON filename, relative to project root, to write per-chain world deployment addresses. Defaults to `"worlds.json"`.</Param>
       <Param name="upgradeableWorldImplementation">Whether or not to deploy the world with an upgradeable proxy, allowing for the core implementation to be upgraded. Defaults to `false`, but [we recommend `true`](/guides/best-practices/deployment-settings).</Param>
-      <Param name="functionRouteMigrations">
-        Explicit compare-and-swap replacements for World function routes. Each entry contains `worldSelector`, `fromSystemId`, `fromSystemFunctionSelector`, `toSystemId`, and `toSystemFunctionSelector`. The current route must match the complete declared source tuple or already match the complete destination tuple; every other state aborts before deployment writes. Multiple entries may use the same World selector to approve alternative legacy source tuples, but they must share one final destination tuple.
-      </Param>
-      <Param name="functionSelectorRemovals">
-        Explicit compare-and-swap removals for obsolete World functions. Each entry contains `worldSelector`, `expectedSystemId`, and `expectedSystemFunctionSelector`. A selector that is still present in the generated World ABI cannot be removed.
-      </Param>
-      <Param name="systemRetirements">
-        System IDs to retire after all of their selector routes have been replaced or removed. Each entry contains `systemId`. Retirement clears the active System, reverse registry, hooks, and automatic namespace access while retaining a permanent resource-ID tombstone. A retired ID cannot be registered again. The four core init Systems (AccessManagement, BalanceTransfer, BatchCall, and Registration) cannot be retired; replace their implementations at the stable IDs instead.
-      </Param>
-      <Param name="registrationSystemMigration">
-        Guarded, one-time consent to replace a legacy core Registration System when a deployment needs the native compare-and-swap API, including a pending System registration/upgrade or selector lifecycle change. Set `expectedSystem` to the exact live Registration System implementation address only after reviewing that implementation. The deployer refuses the replacement if the live address differs. Omit this option for new Worlds and for older Worlds whose Registration System already exposes the complete native lifecycle API.
-      </Param>
       <Param name="customWorld">
         Deploy the World using a custom implementation. This world must implement the same interface as `World.sol` so that it can initialize core modules, etc.
         If you want to extend the world with new functions or override existing registered functions, we recommend using [root systems](/world/systems#root-systems).

@@ -395,32 +395,6 @@ function registerSystem(ResourceId systemId, System system, bool publicAccess) p
 | `system`       | `System`     | The system being registered                         |
 | `publicAccess` | `bool`       | Flag indicating if access control check is bypassed |
 
-#### replaceSystem
-
-Registers or replaces a System only when its current implementation and public-access flag match the expected state.
-
-```solidity
-function replaceSystem(
-  ResourceId systemId,
-  address expectedSystem,
-  bool expectedPublicAccess,
-  System newSystem,
-  bool publicAccess
-) public virtual onlyDelegatecall;
-```
-
-#### retireSystem
-
-Permanently retires an active non-core System while retaining its resource ID as a tombstone. The four core init Systems must be replaced at their stable IDs and cannot be retired.
-
-```solidity
-function retireSystem(
-  ResourceId systemId,
-  address expectedSystem,
-  bool expectedPublicAccess
-) public virtual onlyDelegatecall;
-```
-
 #### registerFunctionSelector
 
 [Usage Sample](/world/function-selectors)
@@ -478,32 +452,6 @@ function registerRootFunctionSelector(
 | Name                    | Type     | Description                        |
 | ----------------------- | -------- | ---------------------------------- |
 | `worldFunctionSelector` | `bytes4` | The selector of the World function |
-
-#### replaceFunctionRoute
-
-Replaces a World function selector's complete route after checking the exact expected route.
-
-```solidity
-function replaceFunctionRoute(
-  bytes4 worldFunctionSelector,
-  ResourceId expectedSystemId,
-  bytes4 expectedSystemFunctionSelector,
-  ResourceId newSystemId,
-  string memory newSystemFunctionSignature
-) public virtual onlyDelegatecall;
-```
-
-#### unregisterFunctionSelector
-
-Unregisters a World function selector after checking the exact expected route.
-
-```solidity
-function unregisterFunctionSelector(
-  bytes4 worldFunctionSelector,
-  ResourceId expectedSystemId,
-  bytes4 expectedSystemFunctionSelector
-) public virtual onlyDelegatecall;
-```
 
 #### registerDelegation
 
